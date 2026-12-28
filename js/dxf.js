@@ -207,8 +207,10 @@ function parseHatch(rec, e) {
       for (const p of tessellateArc(edge.c.x, edge.c.y, edge.r, edge.a0 || 0, edge.a1 === undefined ? 360 : edge.a1, edge.ccw !== false)) pushPoint(p);
     } else if (edge.type === 3 && edge.c && edge.major) {
       for (const p of tessellateEllipse(edge.c.x, edge.c.y, edge.major, edge.ratio || 1, edge.t0 || 0, edge.t1 === undefined ? Math.PI * 2 : edge.t1)) pushPoint(p);
-    } else if (edge.type === 4 && edge.ctrl && edge.ctrl.length) {
-      for (const p of edge.ctrl) pushPoint(p);
+    } else if (edge.type === 4) {
+      // A spline boundary edge needs a real spline evaluation; drawing its raw
+      // control points puts points far outside the boundary. Skipping the edge
+      // leaves the rest of the loop intact, which is the honest approximation.
     }
     edge = null;
   };
@@ -243,16 +245,26 @@ function parseHatch(rec, e) {
       continue;
     }
     if (!edge) continue;
-    if (c === 10) { edge.p1 = { x: pair.num(), y: 0 }; edge.cx = pair.num(); continue; }
+    // 10/20 is the start point of a line edge, the centre of an arc or ellipse
+    // edge, and a control point of a spline edge; 11/21 is the end point of a
+    // line edge or the major axis endpoint of an ellipse edge.
+    if (c === 10) { edge.x1 = pair.num(); continue; }
     if (c === 20) {
-      if (edge.p1) edge.p1.y = pair.num();
-      if (edge.cx !== undefined) { edge.c = { x: edge.cx, y: pair.num() }; edge.cx = undefined; }
+      if (edge.x1 === undefined) continue;
+      const y = pair.num();
+      if (edge.type === 4) edge.ctrl.push({ x: edge.x1, y });
+      else if (edge.type === 2 || edge.type === 3) edge.c = { x: edge.x1, y };
+      else edge.p1 = { x: edge.x1, y };
+      edge.x1 = undefined;
       continue;
     }
-    if (c === 11) { edge.p2 = { x: pair.num(), y: 0 }; edge.mx = pair.num(); continue; }
+    if (c === 11) { edge.x2 = pair.num(); continue; }
     if (c === 21) {
-      if (edge.p2) edge.p2.y = pair.num();
-      if (edge.mx !== undefined) { edge.major = { x: edge.mx, y: pair.num() }; edge.mx = undefined; }
+      if (edge.x2 === undefined) continue;
+      const y = pair.num();
+      if (edge.type === 3) edge.major = { x: edge.x2, y };
+      else edge.p2 = { x: edge.x2, y };
+      edge.x2 = undefined;
       continue;
     }
     if (c === 40) {
@@ -266,7 +278,17 @@ function parseHatch(rec, e) {
   }
   flushEdge();
 
-  e.hatchPaths = paths.filter((p) => p.pts.length >= 2);
+  // Edge paths we cannot fully evaluate (spline edges, malformed arcs) can leave
+  // one point far outside the loop. Drawing that fill would paint a shape across
+  // the whole sheet, so drop the loop instead of drawing it wrong.
+  e.hatchPaths = paths.filter((p) => {
+    if (p.pts.length < 2) return false;
+    const cx = p.pts.reduce((a, q) => a + q.x, 0) / p.pts.length;
+    const cy = p.pts.reduce((a, q) => a + q.y, 0) / p.pts.length;
+    const d = p.pts.map((q) => Math.hypot(q.x - cx, q.y - cy)).sort((a, b) => a - b);
+    const median = d[d.length >> 1];
+    return !(d[d.length - 1] > 100 * Math.max(median, 1e-9));
+  });
   if (e.hatchPaths.length) e.vertices = e.hatchPaths[0].pts;
 }
 
@@ -307,6 +329,9 @@ function buildEntity(etype, rec, doc) {
     if (c === 62) { e.colorAci = pair.int(256); continue; }
     if (c === 6) { e.linetype = pair.value(); continue; }
     if (c === 370) { e.lineweightMm = pair.num(-100) / 100; continue; }
+    if (c === 210) { e.extrusion.x = pair.num(); continue; }
+    if (c === 220) { e.extrusion.y = pair.num(); continue; }
+    if (c === 230) { e.extrusion.z = pair.num(); continue; }
     if (c === 60) continue;
 
     switch (type) {
@@ -318,6 +343,8 @@ function buildEntity(etype, rec, doc) {
         break;
       case EntityType.Polyline:
         if (c === 70) e.closed = (pair.int() & 1) !== 0;
+        else if (etype === 'POLYLINE') { /* the header's 10/20 is a dummy point (usually
+          0,0); the real vertices follow as VERTEX records, see absorbVertices */ }
         else if (c === 10) { pendingX = pair.num(); hasPendingX = true; }
         else if (c === 20 && hasPendingX) {
           e.vertices.push({ x: pendingX, y: pair.num() });

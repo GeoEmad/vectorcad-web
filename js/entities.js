@@ -90,6 +90,7 @@ export function newEntity(type, layer = '0') {
     quad: [],            // SOLID / 3DFACE corners
     halign: 0,           // TEXT/ATTRIB justification
     valign: 0,
+    extrusion: { x: 0, y: 0, z: 1 }, // OCS normal; anything but +Z mirrors the entity
   };
 }
 

@@ -178,7 +178,46 @@ export function buildScene(doc, opts = {}) {
 
   const layerOf = (name) => doc.layers.get(name) || { colorAci: 7, lineweightMm: 0.25, name };
 
+  // OCS -> WCS for an entity whose extrusion is not +Z (AutoCAD's arbitrary axis
+  // algorithm). Mirrored polylines and hatches are common in real drawings; without
+  // this they land on the other side of the origin and draw as long strokes across
+  // the plan.
+  function ocsOf(n) {
+    if (!n) return null;
+    const len = Math.hypot(n.x || 0, n.y || 0, n.z || 0);
+    if (!len) return null;
+    const nx = (n.x || 0) / len;
+    const ny = (n.y || 0) / len;
+    const nz = (n.z || 0) / len;
+    if (Math.abs(nx) < 1e-9 && Math.abs(ny) < 1e-9 && nz > 0) return null;
+    let ax;
+    if (Math.abs(nx) < 1 / 64 && Math.abs(ny) < 1 / 64) {
+      ax = { x: nz, y: 0, z: 0 }; // Wy x N
+    } else {
+      ax = { x: -ny, y: nx, z: 0 }; // Wz x N
+    }
+    const alen = Math.hypot(ax.x, ax.y, ax.z) || 1;
+    ax = { x: ax.x / alen, y: ax.y / alen, z: ax.z / alen };
+    const ay = {
+      x: ny * ax.z - nz * ax.y,
+      y: nz * ax.x - nx * ax.z,
+      z: nx * ax.y - ny * ax.x,
+    };
+    return { a: ax.x, b: ax.y, c: ay.x, d: ay.y, e: 0, f: 0 };
+  }
+
+  // Only these entity types are defined in the OCS; LINE, SPLINE and 3DFACE are
+  // always WCS, so an extrusion on them must not move the geometry.
+  const OCS_TYPES = new Set([
+    EntityType.Circle, EntityType.Arc, EntityType.Polyline, EntityType.Text,
+    EntityType.MText, EntityType.Attrib, EntityType.BlockReference,
+    EntityType.Ellipse, EntityType.Hatch, EntityType.Solid, EntityType.Point,
+    EntityType.Dimension,
+  ]);
+
   function emit(e, m, layerName, depth, topId) {
+    const ocs = OCS_TYPES.has(e.type) ? ocsOf(e.extrusion) : null;
+    if (ocs) m = mul(m, ocs);
     const layer = layerOf(layerName);
     const aci = e.colorAci !== 256 && e.colorAci !== 0 ? e.colorAci : layer.colorAci;
     const lwMm = e.lineweightMm > 0 ? e.lineweightMm : layer.lineweightMm || 0.25;
