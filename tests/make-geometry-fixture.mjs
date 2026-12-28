@@ -61,6 +61,20 @@ p(0, 'VERTEX'); p(8, '0'); p(10, 0); p(20, 40); p(30, 0);
 p(0, 'VERTEX'); p(8, '0'); p(10, 30); p(20, 40); p(30, 0);
 p(0, 'SEQEND'); p(8, '0');
 
+// HATCH whose boundary keeps one point far outside its own core, the shape of
+// the defect found on the client drawing: the fill must stay inside the loop.
+p(0, 'HATCH'); p(8, '0'); p(10, 0); p(20, 0); p(30, 0);
+p(210, 0); p(220, 0); p(230, 1);
+p(2, 'SOLID'); p(70, 1); p(71, 0);
+p(91, 1);
+p(92, 2); p(72, 0); p(73, 1); p(93, 5);
+p(10, 0); p(20, 0);
+p(10, 10); p(20, 0);
+p(10, 10); p(20, 10);
+p(10, 0); p(20, 10);
+p(10, 5000); p(20, 5000);
+p(97, 0); p(75, 0); p(76, 1); p(98, 0);
+
 p(0, 'ENDSEC');
 p(0, 'EOF');
 

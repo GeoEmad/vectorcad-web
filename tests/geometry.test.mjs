@@ -27,8 +27,8 @@ const points = prims.filter((p) => p.pts).flatMap((p) => p.pts);
 const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
 const hasPoint = (x, y, tol = 1e-6) => points.some((p) => near(p.x, x, tol) && near(p.y, y, tol));
 
-check('the fixture parses as a drawing with five entities', () => {
-  assert.equal(doc.entities.length, 5);
+check('the fixture parses as a drawing with six entities', () => {
+  assert.equal(doc.entities.length, 6);
 });
 
 check('a scaled insert places its block at the right size', () => {
@@ -57,6 +57,17 @@ check('an old-style POLYLINE ignores the header dummy point', () => {
   assert.equal(poly.vertices.length, 2, 'two VERTEX records, no header point');
   assert.ok(near(poly.vertices[0].x, 0) && near(poly.vertices[0].y, 40));
   assert.ok(hasPoint(30, 40));
+});
+
+check('a hatch boundary keeps its fill inside its own loop', () => {
+  const hatch = doc.entities.find((e) => e.type === 'hatch');
+  assert.ok(hatch, 'the fixture has a hatch');
+  assert.ok(hatch.hatchPaths.length >= 1, 'its path survived');
+  for (const path of hatch.hatchPaths) {
+    for (const q of path.pts) {
+      assert.ok(q.x <= 11 && q.y <= 11, `fill point escaped the loop: ${q.x},${q.y}`);
+    }
+  }
 });
 
 check('nothing is drawn outside the fixture bounds', () => {
