@@ -605,6 +605,21 @@ async function openDwg(name, bytes, sig) {
  * line keeps updating) while a large drawing is converted and parsed. Falls back
  * to the main thread where module workers are unavailable.
  */
+/**
+ * A document that came back from the worker is plain data: postMessage drops the
+ * class prototype, so methods like extents() are gone. Give it the prototype
+ * back (Map fields survive structured clone) before anything calls them.
+ */
+function reviveDocument(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const doc = Object.setPrototypeOf(raw, Document.prototype);
+  if (!(doc.layers instanceof Map)) doc.layers = new Map(Object.entries(doc.layers || {}));
+  if (!(doc.blocks instanceof Map)) doc.blocks = new Map(Object.entries(doc.blocks || {}));
+  if (!(doc.skippedTypes instanceof Map)) doc.skippedTypes = new Map(Object.entries(doc.skippedTypes || {}));
+  if (!Array.isArray(doc.entities)) doc.entities = [];
+  return doc;
+}
+
 function loadInWorker(name, bytes, sig, versionLabel) {
   if (typeof Worker === 'undefined') return loadInline(name, bytes, sig);
 
@@ -633,7 +648,7 @@ function loadInWorker(name, bytes, sig, versionLabel) {
         else if (msg.stage === 'parse') showBusy(t('progressParse'));
         return;
       }
-      if (msg.type === 'done') { finish(resolve, msg.doc); return; }
+      if (msg.type === 'done') { finish(resolve, reviveDocument(msg.doc)); return; }
       if (msg.type === 'error') {
         const err = new Error(msg.message || 'reader failed');
         err.code = msg.code;
