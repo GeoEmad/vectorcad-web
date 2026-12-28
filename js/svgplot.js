@@ -56,7 +56,7 @@ export function buildPlotSVG(o) {
   const drawW = bw * s;
   const drawHg = bh * s;
   const offX = margin + (innerW - drawW) / 2;
-  const offY = margin + (drawH - drawHg) / 2;
+  const offY = (pageH - margin - drawH) + (drawH - drawHg) / 2;
 
   const X = (x) => offX + (x - box.minX) * s;
   const Y = (y) => pageH - (offY + (y - box.minY) * s);
@@ -77,8 +77,9 @@ export function buildPlotSVG(o) {
 
   // Clip the plot area so a fixed engineering scale never bleeds over the sheet edge.
   const clipId = 'plotclip';
+  const clipY = margin;
   parts.push(
-    `<defs><clipPath id="${clipId}"><rect x="${margin.toFixed(2)}" y="${margin.toFixed(2)}" width="${innerW.toFixed(2)}" height="${drawH.toFixed(2)}"/></clipPath></defs>`
+    `<defs><clipPath id="${clipId}"><rect x="${margin.toFixed(2)}" y="${clipY.toFixed(2)}" width="${innerW.toFixed(2)}" height="${drawH.toFixed(2)}"/></clipPath></defs>`
   );
   parts.push(`<g clip-path="url(#${clipId})">`);
 
