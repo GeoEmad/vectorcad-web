@@ -80,3 +80,42 @@ export function toCSV(rows) {
 export function windowFromCorners(a, b) {
   return BBox.fromCorners(a, b);
 }
+
+/**
+ * Count one block the way a site engineer counts it: tap the block, then narrow
+ * the answer. Occurrences come from the scene walk, so nested block references
+ * are counted too, at the position they are actually drawn.
+ *
+ * opts.view          world BBox to keep (current view)
+ * opts.layer         keep only occurrences on this layer
+ * opts.ignoreStacked collapse occurrences sharing an insertion point
+ */
+export function countOccurrences(occurrences, name, opts = {}) {
+  const { view = null, layer = null, ignoreStacked = false } = opts;
+  const seen = new Set();
+  const hits = [];
+  for (const o of occurrences || []) {
+    if (o.name !== name) continue;
+    if (layer && o.layer !== layer) continue;
+    if (view && (o.x < view.minX || o.x > view.maxX || o.y < view.minY || o.y > view.maxY)) continue;
+    if (ignoreStacked) {
+      const key = `${Math.round(o.x)},${Math.round(o.y)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    hits.push(o);
+  }
+  return hits;
+}
+
+/** Block names present in a drawing, most numerous first. */
+export function blockNames(occurrences) {
+  const counts = new Map();
+  for (const o of occurrences || []) {
+    if (!o.name) continue;
+    counts.set(o.name, (counts.get(o.name) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1))
+    .map(([name, quantity]) => ({ name, quantity }));
+}

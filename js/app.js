@@ -6,7 +6,7 @@ import { BBox } from './geometry.js';
 import { loadFromBytes, saveToString } from './dxf.js';
 import { buildScene, coreExtents } from './scene.js';
 import { renderScene, drawOverlay } from './render.js';
-import { countBlocks, toCSV, totalCount } from './blocks.js';
+import { countBlocks, countOccurrences, blockNames, toCSV, totalCount } from './blocks.js';
 import { measureDistance, measureContinuous } from './measure.js';
 import { unitsSuffix, unitToMm, EntityType, Document, entityBounds } from './entities.js';
 import { buildPlotSVG, PAPER_SIZES } from './svgplot.js';
@@ -53,6 +53,10 @@ const state = {
   snap: true,
   cursor: null,
   countRows: [],
+  pickName: null,
+  countMarks: [],
+  countOpts: { view: false, layer: false, stacked: false },
+  countLayer: null,
   countScope: null,
   countWindow: null,
   sheet: null,
@@ -183,6 +187,7 @@ function rebuildScene() {
     blockSymbolWorld: sym,
     highlight: state.highlight,
   });
+  state.occurrences = state.scene.occurrences || [];
   state.coreBox = coreExtents(state.scene.map((p) => p.bbox), pre);
 }
 
@@ -200,6 +205,19 @@ function draw() {
     background: '#0b0e13',
     units: state.doc.units,
   });
+  if (state.countMarks && state.countMarks.length) {
+    ctx.save();
+    ctx.strokeStyle = '#ffc531';
+    ctx.lineWidth = 2;
+    for (const m of state.countMarks) {
+      const sp = state.cam.toScreen({ x: m.x, y: m.y });
+      if (sp.x < -20 || sp.y < -20 || sp.x > state.w + 20 || sp.y > state.h + 20) continue;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   drawOverlay(ctx, state.cam, {
     points: state.mode === 'measure' || state.points.length ? state.points : [],
     window: state.window,
@@ -390,6 +408,18 @@ function endPointer(e) {
         const world = state.cam.toWorld({ x: drag.x, y: drag.y });
         const { p } = snapPoint(world);
         addMeasurePoint(p);
+      } else if (state.mode === 'count-pick') {
+        const hit = pickOccurrenceAt({ x: drag.x, y: drag.y });
+        if (!hit) {
+          toast(t('countNone'), true);
+        } else {
+          state.pickName = hit.name;
+          state.countLayer = hit.layer;
+          state.countOpts = { view: false, layer: false, stacked: false };
+          state.mode = 'view';
+          runPickCount();
+          openSheet('count');
+        }
       }
     }
     drag = null;
@@ -789,6 +819,17 @@ document.querySelectorAll('.dock-btn[data-sheet]').forEach((btn) => {
   btn.addEventListener('click', () => {
     if (!state.doc) { toast(t('noDoc'), true); return; }
     const kind = btn.dataset.sheet;
+    if (kind === 'count') {
+      // Count starts with a tap on the block, the way a site engineer counts.
+      closeSheet();
+      state.mode = 'count-pick';
+      state.pickName = null;
+      state.countMarks = [];
+      updateReadout();
+      requestRender();
+      toast(t('countTapBlock'));
+      return;
+    }
     if (state.sheet === kind) closeSheet();
     else openSheet(kind);
   });
@@ -865,6 +906,45 @@ function measureBody() {
 
 /* ------------------------------------------------------------------ count */
 
+/** The block reference nearest the finger, nested ones included. */
+function pickOccurrenceAt(screen) {
+  const occ = state.occurrences || [];
+  if (!occ.length) return null;
+  const world = state.cam.toWorld(screen);
+  const px = 18 / (state.cam.scale || 1);
+  let best = null;
+  let bestD = Infinity;
+  for (const o of occ) {
+    const d = Math.hypot(o.x - world.x, o.y - world.y);
+    const reach = Math.max(px, (o.size || 0) * 0.75);
+    if (d <= reach && d < bestD) { bestD = d; best = o; }
+  }
+  return best;
+}
+
+function visibleBox() {
+  const a = state.cam.toWorld({ x: 0, y: 0 });
+  const b = state.cam.toWorld({ x: state.w, y: state.h });
+  return new BBox(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y));
+}
+
+function runPickCount() {
+  if (!state.doc || !state.pickName) return;
+  const hits = countOccurrences(state.occurrences, state.pickName, {
+    view: state.countOpts.view ? visibleBox() : null,
+    layer: state.countOpts.layer ? state.countLayer : null,
+    ignoreStacked: state.countOpts.stacked,
+  });
+  state.countMarks = hits;
+  state.countRows = [{
+    blockName: state.pickName,
+    description: '',
+    quantity: hits.length,
+    instanceIds: hits.map((h) => h.id),
+  }];
+  requestRender();
+}
+
 function runCount(scope) {
   if (!state.doc) { toast(t('noDoc'), true); return; }
   if (scope === 'window' && !state.window) return;
@@ -882,82 +962,88 @@ function runCount(scope) {
 function countBody() {
   const frag = document.createDocumentFragment();
 
-  const seg = el('div', 'seg');
-  const bFull = el('button', null, t('countAll'));
-  bFull.type = 'button';
-  bFull.setAttribute('aria-pressed', String(state.countScope === 'full'));
-  bFull.addEventListener('click', () => runCount('full'));
-  const bWin = el('button', null, t('countWindow'));
-  bWin.type = 'button';
-  bWin.setAttribute('aria-pressed', String(state.countScope === 'window'));
-  bWin.addEventListener('click', () => {
-    closeSheet();
-    state.mode = 'window';
-    state.window = null;
-    updateReadout();
-    requestRender();
-  });
-  seg.appendChild(bFull);
-  seg.appendChild(bWin);
-  frag.appendChild(seg);
-
-  if (state.countRows && state.countRows.length) {
+  if (!state.pickName) {
+    frag.appendChild(el('p', 'note', t('countTapBlock')));
+    const names = blockNames(state.occurrences || []).slice(0, 60);
+    if (!names.length) {
+      frag.appendChild(el('p', 'note', t('countNone')));
+      return frag;
+    }
     const list = el('div', 'count-list');
-    for (const row of state.countRows) {
+    for (const row of names) {
       const b = el('button', 'count-row');
       b.type = 'button';
-      const on = state.highlight && state.highlight.has(row.instanceIds[0]);
-      b.setAttribute('aria-pressed', String(!!on));
+      b.setAttribute('aria-pressed', String(state.pickName === row.name));
       const left = el('div');
-      left.appendChild(el('div', 'cr-name', row.blockName));
-      left.appendChild(el('div', 'cr-desc', row.description));
+      left.appendChild(el('div', 'cr-name', row.name));
       b.appendChild(left);
       b.appendChild(el('div', 'cr-qty', String(row.quantity)));
       b.addEventListener('click', () => {
-        const ids = new Set(row.instanceIds);
-        const same = state.highlight && state.highlight.size === ids.size && [...ids].every((i) => state.highlight.has(i));
-        state.highlight = same ? null : ids;
-        rebuildScene();
-        requestRender();
+        state.pickName = row.name;
+        state.countLayer = null;
+        state.countOpts = { view: false, layer: false, stacked: false };
+        runPickCount();
         refreshSheet();
       });
       list.appendChild(b);
     }
     frag.appendChild(list);
+    return frag;
+  }
 
-    const total = el('div', 'count-total');
-    total.appendChild(el('span', null, t('totalBlocks')));
-    total.appendChild(el('b', null, String(totalCount(state.countRows))));
-    frag.appendChild(total);
+  const head = el('div', 'count-total');
+  head.appendChild(el('span', null, state.pickName));
+  head.appendChild(el('b', null, String((state.countMarks || []).length)));
+  frag.appendChild(head);
 
-    if (state.countScope === 'window' && state.countWindow) {
-      const w = state.countWindow;
-      frag.appendChild(el('p', 'note', `${t('windowSize')}: ${lengthText(w.width, state.doc.units).primary} × ${lengthText(w.height, state.doc.units).primary}`));
-    }
-
-    const csv = el('button', 'btn-block primary', t('exportCsv'));
-    csv.type = 'button';
-    csv.addEventListener('click', exportCsv);
-    frag.appendChild(csv);
-
-    const clearWin = el('button', 'btn-block', t('clearWindow'));
-    clearWin.type = 'button';
-    clearWin.addEventListener('click', () => {
-      state.window = null;
-      state.highlight = null;
-      rebuildScene();
-      requestRender();
+  const seg = el('div', 'seg');
+  const chips = [
+    ['view', t('countView')],
+    ['layer', t('countLayer')],
+    ['stacked', t('countStacked')],
+  ];
+  for (const [key, label] of chips) {
+    const b = el('button', null, label);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(!!state.countOpts[key]));
+    b.addEventListener('click', () => {
+      state.countOpts = { ...state.countOpts, [key]: !state.countOpts[key] };
+      if (key === 'layer' && state.countOpts.layer && !state.countLayer) state.countLayer = null;
+      runPickCount();
       refreshSheet();
     });
-    if (state.window) frag.appendChild(clearWin);
-
-    frag.appendChild(el('p', 'note', t('tapRow')));
-    if (!state.countRows.length) frag.appendChild(el('p', 'note warn', t('noBlocks')));
-  } else if (state.countScope) {
-    frag.appendChild(el('p', 'note warn', t('noBlocks')));
-  } else {
-    frag.appendChild(el('p', 'note', t('countEmpty')));
+    seg.appendChild(b);
   }
+  frag.appendChild(seg);
+
+  if (state.countOpts.layer) {
+    frag.appendChild(el('p', 'note', `${t('countLayer')}: ${state.countLayer || '—'}`));
+  }
+
+  const pick = el('button', null, t('countPickAnother'));
+  pick.type = 'button';
+  pick.addEventListener('click', () => {
+    closeSheet();
+    state.mode = 'count-pick';
+    state.countMarks = [];
+    updateReadout();
+    requestRender();
+    toast(t('countTapBlock'));
+  });
+  frag.appendChild(pick);
+
+  const csv = el('button', null, t('exportCsv'));
+  csv.type = 'button';
+  csv.addEventListener('click', () => {
+    const blob = new Blob([toCSV(state.countRows || [])], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(state.doc && state.doc.name) || 'count'}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  });
+  frag.appendChild(csv);
 
   return frag;
 }

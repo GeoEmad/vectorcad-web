@@ -215,6 +215,8 @@ export function buildScene(doc, opts = {}) {
     EntityType.Dimension,
   ]);
 
+  const occurrences = [];
+
   function emit(e, m, layerName, depth, topId) {
     const ocs = OCS_TYPES.has(e.type) ? ocsOf(e.extrusion) : null;
     if (ocs) m = mul(m, ocs);
@@ -363,6 +365,20 @@ export function buildScene(doc, opts = {}) {
       case EntityType.BlockReference: {
         const def = doc.blocks.get(e.blockName);
         const hasGeometry = def && def.entities && def.entities.length > 0;
+        // Every block reference the scene walks is recorded, nested ones included,
+        // so a tap can resolve to the block under the finger and the counter can
+        // report how many of that block the drawing holds.
+        const world = applyM(m, e.center);
+        occurrences.push({
+          id: owner,
+          ownId: e.id,
+          name: e.blockName || '',
+          layer: layerName,
+          depth,
+          x: world.x,
+          y: world.y,
+          size: scaleOf(m) * Math.max(Math.abs(e.scaleX || 1), Math.abs(e.scaleY || 1)),
+        });
         if (hasGeometry && depth < 6) {
           const childM = mul(m, insertMatrix(e, def));
           for (const child of def.entities) {
@@ -395,6 +411,7 @@ export function buildScene(doc, opts = {}) {
   }
 
   for (const p of prims) p.bbox = primBBox(p);
+  prims.occurrences = occurrences;
   return prims;
 }
 
