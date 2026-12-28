@@ -820,14 +820,15 @@ document.querySelectorAll('.dock-btn[data-sheet]').forEach((btn) => {
     if (!state.doc) { toast(t('noDoc'), true); return; }
     const kind = btn.dataset.sheet;
     if (kind === 'count') {
-      // Count starts with a tap on the block, the way a site engineer counts.
-      closeSheet();
+      // Count starts with a tap on the block, the way a site engineer counts, and
+      // the sheet lists the drawing's blocks for anyone who would rather pick
+      // from a list than aim at a symbol.
       state.mode = 'count-pick';
       state.pickName = null;
       state.countMarks = [];
       updateReadout();
+      openSheet('count');
       requestRender();
-      toast(t('countTapBlock'));
       return;
     }
     if (state.sheet === kind) closeSheet();
