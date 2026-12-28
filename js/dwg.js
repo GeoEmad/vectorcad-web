@@ -129,6 +129,9 @@ export function describeDwgError(err) {
   const parts = [];
   if (version) parts.push(version);
   if (err && err.code === 'read-failed') parts.push('LibreDWG could not parse this file.');
+  else if (err && err.code === 'out-of-memory') parts.push('Not enough memory on this device to read it.');
+  else if (err && err.code === 'worker') parts.push('The reader stopped before it finished.');
+  else if (err && err.code === 'parse') parts.push('The DWG was converted but the drawing could not be read.');
   else if (err && err.code === 'no-dxf') parts.push('The file parsed but LibreDWG could not write DXF from it.');
   else if (err && err.code === 'wasm') parts.push('The DWG reader (WebAssembly) failed to load.');
   else parts.push('Unexpected reader failure.');

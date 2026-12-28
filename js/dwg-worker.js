@@ -36,14 +36,17 @@ self.onmessage = async (event) => {
   const msg = event.data || {};
   if (msg.type !== 'open') return;
 
+  let stage = 'reading the file';
   try {
     let dxfBytes = msg.bytes;
     const signature = msg.signature || '';
 
     if (signature) {
       post({ type: 'progress', stage: 'wasm' });
+      stage = 'loading the DWG reader';
       const { lib } = await ensureLibreDwg();
       post({ type: 'progress', stage: 'read' });
+      stage = 'converting the DWG';
       const ab = dxfBytes.buffer.slice(dxfBytes.byteOffset, dxfBytes.byteOffset + dxfBytes.byteLength);
       await new Promise((r) => setTimeout(r, 0));
       let dxf = null;
@@ -60,6 +63,7 @@ self.onmessage = async (event) => {
     }
 
     post({ type: 'progress', stage: 'parse' });
+    stage = 'reading the drawing';
     await new Promise((r) => setTimeout(r, 0));
     const doc = new Document();
     doc.name = msg.name || 'drawing';
@@ -79,7 +83,9 @@ self.onmessage = async (event) => {
     post({
       type: 'error',
       code: oom ? 'out-of-memory' : 'worker',
-      message: oom ? 'Not enough memory to read this drawing.' : 'The reader failed on this file.',
+      message: oom
+        ? `Not enough memory while ${stage}.`
+        : `The reader failed while ${stage}.`,
       detail: text,
     });
   }

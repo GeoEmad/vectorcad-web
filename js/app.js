@@ -563,8 +563,24 @@ async function openDwg(name, bytes, sig) {
   }
   showBusy(t('dwgReading', { v: versionLabel, mb }));
   await nextPaint();
+  // A Web Worker on iOS gets its own, smaller heap than the tab. A heavy drawing
+  // that the page itself can still read is safer on the main thread, where the
+  // memory belongs to the tab; normal drawings stay off the UI thread.
+  const heavy = bytes.length > 8 * 1024 * 1024;
   try {
-    const doc = await loadInWorker(name, bytes, sig, versionLabel);
+    let doc;
+    if (heavy) {
+      doc = await loadInline(name, bytes, sig);
+    } else {
+      try {
+        doc = await loadInWorker(name, bytes, sig, versionLabel);
+      } catch (err) {
+        if (!err || (err.code !== 'worker' && err.code !== 'out-of-memory')) throw err;
+        showBusy(t('progressRetry'));
+        await nextPaint();
+        doc = await loadInline(name, bytes, sig);
+      }
+    }
     doc.sourceKind = 'dwg';
     doc.formatVersion = `${sig} (DWG ${dwgVersionLabel(sig)})`;
     setDoc(doc);
