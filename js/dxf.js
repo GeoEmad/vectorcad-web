@@ -341,7 +341,7 @@ function buildEntity(etype, rec, doc) {
         if (c === 1 || c === 3) e.textContent += pair.value();
         else if (c === 10) e.center.x = pair.num();
         else if (c === 20) e.center.y = pair.num();
-        else if (c === 40) e.textHeight = pair.num(2.5);
+        else if (c === 40) { if (!e.heightSeen) { e.textHeight = pair.num(2.5); e.heightSeen = true; } }
         else if (c === 50) e.rotationDeg = pair.num();
         else if (c === 72) e.halign = pair.int();
         else if (c === 73) e.valign = pair.int();
