@@ -526,25 +526,104 @@ async function openBytes(name, bytes) {
 }
 
 async function openDwg(name, bytes, sig) {
-  showBusy(t('dwgReading', { v: `${sig} · ${dwgVersionLabel(sig)}` }));
+  const versionLabel = `${sig} · ${dwgVersionLabel(sig)}`;
+  showBusy(t('dwgReading', { v: versionLabel }));
   await nextPaint();
   try {
-    const { bytes: dxfBytes } = await dwgToDxf(bytes);
-    const doc = loadBytes(dxfBytes, name, true);
-    if (!doc) {
-      showError(t('dwgFailed'), `${sig} · ${dwgVersionLabel(sig)}\n\n${t('errParse')}`);
-      return;
-    }
-    doc.formatVersion = `${sig} (DWG ${dwgVersionLabel(sig)})`;
+    const doc = await loadInWorker(name, bytes, sig, versionLabel);
     doc.sourceKind = 'dwg';
+    doc.formatVersion = `${sig} (DWG ${dwgVersionLabel(sig)})`;
     setDoc(doc);
     hideOverlay();
     if (!doc.entities.length) toast(t('dwgEmpty'), true);
     else toast(t('opened', { name }));
   } catch (err) {
+    hideOverlay();
+    if (err && err.code === 'out-of-memory') {
+      showError(t('dwgFailed'), `${versionLabel}\n\n${t('errOOM')}`);
+      return;
+    }
     const d = describeDwgError(err);
-    showError(t('dwgFailed'), [d.summary, d.detail].filter(Boolean).join('\n\n'));
+    showError(t('dwgFailed'), [versionLabel, d.summary, d.detail].filter(Boolean).join('\n\n'));
   }
+}
+
+/**
+ * Runs the reader in a Web Worker so the page stays alive (and the progress
+ * line keeps updating) while a large drawing is converted and parsed. Falls back
+ * to the main thread where module workers are unavailable.
+ */
+function loadInWorker(name, bytes, sig, versionLabel) {
+  if (typeof Worker === 'undefined') return loadInline(name, bytes, sig);
+
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = new Worker('js/dwg-worker.js', { type: 'module' });
+    } catch (err) {
+      resolve(loadInline(name, bytes, sig));
+      return;
+    }
+
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      fn(value);
+    };
+
+    worker.onmessage = (event) => {
+      const msg = event.data || {};
+      if (msg.type === 'progress') {
+        if (msg.stage === 'wasm') showBusy(t('progressWasm'));
+        else if (msg.stage === 'read') showBusy(t('progressRead'));
+        else if (msg.stage === 'parse') showBusy(t('progressParse'));
+        return;
+      }
+      if (msg.type === 'done') { finish(resolve, msg.doc); return; }
+      if (msg.type === 'error') {
+        const err = new Error(msg.message || 'reader failed');
+        err.code = msg.code;
+        err.detail = msg.detail || '';
+        err.signature = sig;
+        finish(reject, err);
+      }
+    };
+    worker.onerror = (event) => {
+      const err = new Error((event && event.message) || 'worker crashed');
+      err.code = 'worker';
+      err.signature = sig;
+      finish(reject, err);
+    };
+
+    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    worker.postMessage({ type: 'open', name, bytes: new Uint8Array(buffer), signature: sig, versionLabel }, [buffer]);
+  });
+}
+
+/** Main-thread fallback for browsers without module workers. */
+async function loadInline(name, bytes, sig) {
+  showBusy(t('progressRead'));
+  await nextPaint();
+  if (sig) {
+    const { bytes: dxfBytes } = await dwgToDxf(bytes);
+    const doc = loadBytes(dxfBytes, name, true);
+    if (!doc) {
+      const err = new Error('parse failed');
+      err.code = 'parse';
+      err.signature = sig;
+      throw err;
+    }
+    return doc;
+  }
+  const doc = loadBytes(bytes, name, true);
+  if (!doc) {
+    const err = new Error('parse failed');
+    err.code = 'parse';
+    throw err;
+  }
+  return doc;
 }
 
 function loadBytes(bytes, name, quiet) {
