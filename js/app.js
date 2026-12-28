@@ -594,7 +594,9 @@ async function openDwg(name, bytes, sig) {
       return;
     }
     const d = describeDwgError(err);
-    showError(t('dwgFailed'), [versionLabel, d.summary, d.detail].filter(Boolean).join('\n\n'));
+    const detail = d.detail || (err && (err.stack || err.message)) || '';
+    console.error('DWG open failed', err);
+    showError(t('dwgFailed'), [versionLabel, d.summary, detail].filter(Boolean).join('\n\n'));
   }
 }
 
