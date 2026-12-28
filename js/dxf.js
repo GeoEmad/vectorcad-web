@@ -281,14 +281,31 @@ function parseHatch(rec, e) {
   // Edge paths we cannot fully evaluate (spline edges, malformed arcs) can leave
   // one point far outside the loop. Drawing that fill would paint a shape across
   // the whole sheet, so drop the loop instead of drawing it wrong.
-  e.hatchPaths = paths.filter((p) => {
-    if (p.pts.length < 2) return false;
+  e.hatchPaths = [];
+  for (const p of paths) {
+    if (p.pts.length < 2) continue;
+    // Drop points far outside the loop before anything draws it: a boundary edge
+    // we cannot evaluate leaves one stray point, and that turns a fill into a
+    // shape painted across the whole sheet.
     const cx = p.pts.reduce((a, q) => a + q.x, 0) / p.pts.length;
     const cy = p.pts.reduce((a, q) => a + q.y, 0) / p.pts.length;
-    const d = p.pts.map((q) => Math.hypot(q.x - cx, q.y - cy)).sort((a, b) => a - b);
-    const median = d[d.length >> 1];
-    return !(d[d.length - 1] > 100 * Math.max(median, 1e-9));
-  });
+    const byDist = p.pts
+      .map((q) => ({ q, d: Math.hypot(q.x - cx, q.y - cy) }))
+      .sort((a, b) => a.d - b.d);
+    const core = byDist.slice(0, Math.max(2, Math.ceil(byDist.length * 0.75)));
+    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+    for (const { q } of core) {
+      if (q.x < minX) minX = q.x;
+      if (q.y < minY) minY = q.y;
+      if (q.x > maxX) maxX = q.x;
+      if (q.y > maxY) maxY = q.y;
+    }
+    const diag = Math.hypot(maxX - minX, maxY - minY) || 1e-9;
+    const kx = (minX + maxX) / 2;
+    const ky = (minY + maxY) / 2;
+    const pts = p.pts.filter((q) => Math.hypot(q.x - kx, q.y - ky) <= 10 * diag);
+    if (pts.length >= 2) e.hatchPaths.push({ ...p, pts });
+  }
   if (e.hatchPaths.length) e.vertices = e.hatchPaths[0].pts;
 }
 
