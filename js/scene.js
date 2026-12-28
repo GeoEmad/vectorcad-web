@@ -178,18 +178,19 @@ export function buildScene(doc, opts = {}) {
 
   const layerOf = (name) => doc.layers.get(name) || { colorAci: 7, lineweightMm: 0.25, name };
 
-  function emit(e, m, layerName, depth) {
+  function emit(e, m, layerName, depth, topId) {
     const layer = layerOf(layerName);
     const aci = e.colorAci !== 256 && e.colorAci !== 0 ? e.colorAci : layer.colorAci;
     const lwMm = e.lineweightMm > 0 ? e.lineweightMm : layer.lineweightMm || 0.25;
-    const isHot = highlight ? highlight.has(e.id) : false;
+    const owner = topId === undefined ? e.id : topId;
+    const isHot = highlight ? highlight.has(owner) : false;
     const color = isHot ? (theme === 'mono' ? '#000000' : '#ffc531') : aciToHex(aci, theme);
     const width = isHot ? Math.max(lwMm, 0.5) : lwMm;
     const rot = isIdentity(m) ? 0 : rotOf(m);
 
     switch (e.type) {
       case EntityType.Line:
-        prims.push({ kind: 'poly', pts: [applyM(m, e.start), applyM(m, e.end)], closed: false, color, lwMm: width, id: e.id });
+        prims.push({ kind: 'poly', pts: [applyM(m, e.start), applyM(m, e.end)], closed: false, color, lwMm: width, id: owner });
         break;
       case EntityType.Polyline: {
         const pts = polylinePoints(e);
@@ -200,20 +201,20 @@ export function buildScene(doc, opts = {}) {
           closed: e.closed,
           color,
           lwMm: width,
-          id: e.id,
+          id: owner,
         });
         break;
       }
       case EntityType.Ellipse: {
         const pts = ellipsePoints(e);
         if (pts.length < 2) break;
-        prims.push({ kind: 'poly', pts: pts.map((v) => applyM(m, v)), closed: false, color, lwMm: width, id: e.id });
+        prims.push({ kind: 'poly', pts: pts.map((v) => applyM(m, v)), closed: false, color, lwMm: width, id: owner });
         break;
       }
       case EntityType.Spline: {
         const pts = splinePoints(e);
         if (pts.length < 2) break;
-        prims.push({ kind: 'poly', pts: pts.map((v) => applyM(m, v)), closed: !!e.closed, color, lwMm: width, id: e.id });
+        prims.push({ kind: 'poly', pts: pts.map((v) => applyM(m, v)), closed: !!e.closed, color, lwMm: width, id: owner });
         break;
       }
       case EntityType.Hatch: {
@@ -222,9 +223,9 @@ export function buildScene(doc, opts = {}) {
           if (!path.pts || path.pts.length < 2) continue;
           const pts = path.pts.map((v) => applyM(m, v));
           if (e.solidFill) {
-            prims.push({ kind: 'fillpoly', pts, closed: true, color, fillAlpha: theme === 'mono' ? 0.22 : 0.3, lwMm: 0, id: e.id });
+            prims.push({ kind: 'fillpoly', pts, closed: true, color, fillAlpha: theme === 'mono' ? 0.22 : 0.3, lwMm: 0, id: owner });
           } else {
-            prims.push({ kind: 'poly', pts, closed: true, color, lwMm: Math.max(width * 0.7, 0.13), id: e.id });
+            prims.push({ kind: 'poly', pts, closed: true, color, lwMm: Math.max(width * 0.7, 0.13), id: owner });
           }
         }
         break;
@@ -234,29 +235,32 @@ export function buildScene(doc, opts = {}) {
         const q = e.quad.filter(Boolean);
         if (q.length < 3) break;
         const order = q.length === 4 ? [q[0], q[1], q[3], q[2]] : q;
-        prims.push({ kind: 'fillpoly', pts: order.map((v) => applyM(m, v)), closed: true, color, fillAlpha: theme === 'mono' ? 0.9 : 0.85, lwMm: 0, id: e.id });
+        prims.push({ kind: 'fillpoly', pts: order.map((v) => applyM(m, v)), closed: true, color, fillAlpha: theme === 'mono' ? 0.9 : 0.85, lwMm: 0, id: owner });
         break;
       }
       case EntityType.Leader: {
         if (e.vertices.length < 2) break;
-        prims.push({ kind: 'poly', pts: e.vertices.map((v) => applyM(m, v)), closed: false, color, lwMm: width, id: e.id });
+        prims.push({ kind: 'poly', pts: e.vertices.map((v) => applyM(m, v)), closed: false, color, lwMm: width, id: owner });
         break;
       }
       case EntityType.Dimension: {
         const def = e.blockName ? doc.blocks.get(e.blockName) : null;
         if (def && def.entities && def.entities.length && depth < 6) {
-          const childM = mul(m, insertMatrix({ center: e.center, rotationDeg: e.rotationDeg, scaleX: 1, scaleY: 1 }, def));
+          // A dimension's anonymous block is authored in world coordinates and is
+          // referenced at the origin with no scale or rotation. Translating it by the
+          // dimension's definition point moves it a second time.
+          const childM = m;
           for (const child of def.entities) {
             const childLayer = child.layer === '0' || !child.layer ? layerName : child.layer;
             if (!doc.isLayerVisible(childLayer)) continue;
-            emit(child, childM, childLayer, depth + 1);
+            emit(child, childM, childLayer, depth + 1, owner);
           }
         }
         break;
       }
       case EntityType.Circle: {
         const c = applyM(m, e.center);
-        prims.push({ kind: 'circle', c, r: e.radius * scaleOf(m), color, lwMm: width, id: e.id });
+        prims.push({ kind: 'circle', c, r: e.radius * scaleOf(m), color, lwMm: width, id: owner });
         break;
       }
       case EntityType.Arc: {
@@ -269,7 +273,7 @@ export function buildScene(doc, opts = {}) {
           a1: e.endAngleDeg + rot,
           color,
           lwMm: width,
-          id: e.id,
+          id: owner,
         });
         break;
       }
@@ -288,14 +292,14 @@ export function buildScene(doc, opts = {}) {
           text: txt,
           rot,
           color,
-          id: e.id,
+          id: owner,
           layer: layerName,
           anchor,
         });
         break;
       }
       case EntityType.Point:
-        prims.push({ kind: 'point', p: applyM(m, e.center), color, lwMm: width, id: e.id });
+        prims.push({ kind: 'point', p: applyM(m, e.center), color, lwMm: width, id: owner });
         break;
       case EntityType.BlockReference: {
         const def = doc.blocks.get(e.blockName);
@@ -306,7 +310,7 @@ export function buildScene(doc, opts = {}) {
             // DXF rule: block children on layer 0 inherit the INSERT's layer.
             const childLayer = child.layer === '0' || !child.layer ? layerName : child.layer;
             if (!doc.isLayerVisible(childLayer)) continue;
-            emit(child, childM, childLayer, depth + 1);
+            emit(child, childM, childLayer, depth + 1, owner);
           }
         } else {
           prims.push({
@@ -316,7 +320,7 @@ export function buildScene(doc, opts = {}) {
             color,
             lwMm: width,
             label: e.blockName || '',
-            id: e.id,
+            id: owner,
           });
         }
         break;
@@ -328,7 +332,7 @@ export function buildScene(doc, opts = {}) {
 
   for (const e of doc.entities) {
     if (!doc.isLayerVisible(e.layer)) continue;
-    emit(e, IDENTITY, e.layer, 0);
+    emit(e, IDENTITY, e.layer, 0, e.id);
   }
 
   for (const p of prims) p.bbox = primBBox(p);
@@ -339,4 +343,78 @@ export function sceneBounds(prims) {
   const bb = new BBox();
   for (const p of prims) bb.expandBox(p.bbox);
   return bb;
+}
+
+/**
+ * Fit box for the drawing core, not for the min/max of everything.
+ *
+ * Real drawings carry strays: an object copied 700 000 units away, a reference
+ * block whose contents sit a million units off, a leader that shoots across the
+ * sheet. Fitting to those shrinks the plan into a corner of the viewport. The
+ * strays stay in the scene and stay reachable by panning; they just do not
+ * decide the fit.
+ *
+ * Method: bucket the primitives on a grid, start from the densest cell, and
+ * grow only through cells that still hold a real share of the drawing. Strays
+ * and the odd stroke crossing the sheet sit in near-empty cells, so the growth
+ * stops before them. Works in any drawing units.
+ */
+export function coreExtents(boxes, fallback) {
+  const list = [];
+  for (const b of boxes) if (b && b.isValid && b.isValid()) list.push(b);
+  if (!list.length) return fallback || new BBox();
+
+  const union = new BBox();
+  for (const b of list) union.expandBox(b);
+  if (!union.isValid()) return fallback || new BBox();
+
+  const spanX = union.width;
+  const spanY = union.height;
+  if (!(spanX > 0) || !(spanY > 0)) return union;
+
+  const N = 64;
+  const cw = spanX / N;
+  const ch = spanY / N;
+  const at = (b) => {
+    const i = Math.min(N - 1, Math.max(0, Math.floor(((b.minX + b.maxX) * 0.5 - union.minX) / cw)));
+    const j = Math.min(N - 1, Math.max(0, Math.floor(((b.minY + b.maxY) * 0.5 - union.minY) / ch)));
+    return j * N + i;
+  };
+
+  const cells = new Map();
+  for (const b of list) {
+    const k = at(b);
+    cells.set(k, (cells.get(k) || 0) + 1);
+  }
+
+  const threshold = Math.max(2, list.length * 0.002);
+  let seed = -1;
+  let best = -1;
+  for (const [k, n] of cells) if (n > best) { best = n; seed = k; }
+  if (seed < 0) return union;
+
+  const core = new Set([seed]);
+  const queue = [seed];
+  while (queue.length) {
+    const k = queue.pop();
+    const i = k % N;
+    const j = (k - i) / N;
+    for (let dj = -1; dj <= 1; dj += 1) {
+      for (let di = -1; di <= 1; di += 1) {
+        const ni = i + di;
+        const nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+        const nk = nj * N + ni;
+        if (core.has(nk)) continue;
+        const n = cells.get(nk) || 0;
+        if (n < threshold) continue;
+        core.add(nk);
+        queue.push(nk);
+      }
+    }
+  }
+
+  const out = new BBox();
+  for (const b of list) if (core.has(at(b))) out.expandBox(b);
+  return out.isValid() ? out : union;
 }

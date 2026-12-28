@@ -4,11 +4,11 @@
 import { Camera } from './camera.js';
 import { BBox } from './geometry.js';
 import { loadFromBytes, saveToString } from './dxf.js';
-import { buildScene } from './scene.js';
+import { buildScene, coreExtents } from './scene.js';
 import { renderScene, drawOverlay } from './render.js';
 import { countBlocks, toCSV, totalCount } from './blocks.js';
 import { measureDistance, measureContinuous } from './measure.js';
-import { unitsSuffix, unitToMm, EntityType, Document } from './entities.js';
+import { unitsSuffix, unitToMm, EntityType, Document, entityBounds } from './entities.js';
 import { buildPlotSVG, PAPER_SIZES } from './svgplot.js';
 import { dwgToDxf, dwgSignature, dwgVersionLabel, describeDwgError } from './dwg.js';
 import { aciToHex } from './aci.js';
@@ -40,6 +40,7 @@ const overlayClose = $('overlayClose');
 const state = {
   doc: null,
   scene: null,
+  coreBox: null,
   cam: new Camera(),
   dpr: 1,
   w: 0,
@@ -159,15 +160,30 @@ function requestRender() {
   requestAnimationFrame(() => { rafPending = false; draw(); });
 }
 
-function rebuildScene() {
-  if (!state.doc) { state.scene = null; return; }
+// Box the view fits to: the drawing core, not the min/max of everything. Stray
+// objects stay in the scene and stay reachable by panning; they just do not
+// decide the fit (see coreExtents in scene.js).
+function entityCoreBox() {
   const ext = state.doc.extents(false);
-  const sym = Math.max(ext.width || 1, ext.height || 1) / 60;
+  const boxes = [];
+  for (const e of state.doc.entities) {
+    if (!state.doc.isLayerVisible(e.layer)) continue;
+    const b = entityBounds(e);
+    if (b && b.isValid()) boxes.push(b);
+  }
+  return coreExtents(boxes, ext);
+}
+
+function rebuildScene() {
+  if (!state.doc) { state.scene = null; state.coreBox = null; return; }
+  const pre = entityCoreBox();
+  const sym = Math.max(pre.width || 1, pre.height || 1) / 60;
   state.scene = buildScene(state.doc, {
     theme: 'dark',
     blockSymbolWorld: sym,
     highlight: state.highlight,
   });
+  state.coreBox = coreExtents(state.scene.map((p) => p.bbox), pre);
 }
 
 function draw() {
@@ -211,7 +227,8 @@ function resizeCanvas() {
 
 function fitView() {
   if (!state.doc) return;
-  const box = state.doc.extents(true);
+  if (!state.scene) rebuildScene();
+  const box = state.coreBox && state.coreBox.isValid() ? state.coreBox : state.doc.extents(true);
   state.cam.fit(box.isValid() ? box : new BBox(0, 0, 100, 100), state.w, state.h, 0.09);
   requestRender();
 }
@@ -222,7 +239,7 @@ function updateHud() {
   hudFile.textContent = state.doc.name;
   hudUnits.textContent = unitsSuffix(state.doc.units);
   const kind = state.doc.sourceKind === 'dwg' ? 'DWG' : 'DXF';
-  hudEnts.textContent = `${state.doc.entities.length} ${t('entities')} · ${kind}`;
+  hudEnts.textContent = kind;
 }
 
 /* ------------------------------------------------------------ interaction */
@@ -1088,12 +1105,12 @@ function printBody() {
 
 function doPrint() {
   if (!state.doc) { toast(t('noDoc'), true); return; }
-  const box = state.doc.extents(true);
+  if (!state.scene) rebuildScene();
+  const box = state.coreBox && state.coreBox.isValid() ? state.coreBox : state.doc.extents(true);
   if (!box.isValid()) { toast(t('emptyDoc'), true); return; }
 
   const mono = state.print.colorMode !== 'color';
-  const ext = state.doc.extents(false);
-  const sym = Math.max(ext.width || 1, ext.height || 1) / 60;
+  const sym = Math.max(box.width || 1, box.height || 1) / 60;
   const prims = buildScene(state.doc, { theme: mono ? 'mono' : 'light', blockSymbolWorld: sym });
   const orientation = state.print.orientation === 'auto'
     ? (box.width >= box.height ? 'landscape' : 'portrait')
