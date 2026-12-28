@@ -525,9 +525,26 @@ async function openBytes(name, bytes) {
   loadBytes(bytes, name);
 }
 
+/**
+ * LibreDWG holds roughly 45x the file size in the WebAssembly heap while it works
+ * (measured: 12.7 MB -> about 570 MB, plus the 94 MB DXF it writes). Refuse the
+ * files that cannot fit before allocating, so the tab is not killed.
+ */
+function dwgMemoryBudgetBytes() {
+  const dm = typeof navigator !== 'undefined' && navigator.deviceMemory ? navigator.deviceMemory : 0;
+  if (dm && dm <= 2) return 8 * 1024 * 1024;
+  if (dm && dm <= 4) return 16 * 1024 * 1024;
+  return 24 * 1024 * 1024;
+}
+
 async function openDwg(name, bytes, sig) {
   const versionLabel = `${sig} · ${dwgVersionLabel(sig)}`;
-  showBusy(t('dwgReading', { v: versionLabel }));
+  const mb = (bytes.length / (1024 * 1024)).toFixed(1);
+  if (bytes.length > dwgMemoryBudgetBytes()) {
+    showError(t('dwgFailed'), `${versionLabel} · ${mb} MB\n\n${t('errTooBig', { mb })}`);
+    return;
+  }
+  showBusy(t('dwgReading', { v: versionLabel, mb }));
   await nextPaint();
   try {
     const doc = await loadInWorker(name, bytes, sig, versionLabel);
@@ -577,7 +594,7 @@ function loadInWorker(name, bytes, sig, versionLabel) {
       const msg = event.data || {};
       if (msg.type === 'progress') {
         if (msg.stage === 'wasm') showBusy(t('progressWasm'));
-        else if (msg.stage === 'read') showBusy(t('progressRead'));
+        else if (msg.stage === 'read') showBusy(t('progressRead', { mb: (bytes.length / (1024 * 1024)).toFixed(1) }));
         else if (msg.stage === 'parse') showBusy(t('progressParse'));
         return;
       }
