@@ -5,7 +5,7 @@
   "type": "module",
   "description": "VectorCAD for the browser: open, measure, count and print DXF drawings on a phone.",
   "scripts": {
-    "test": "node tests/cadcore.test.mjs",
+    "test": "node tests/cadcore.test.mjs && node tests/geometry.test.mjs && node tests/dwg.test.mjs",
     "serve": "python3 -m http.server 8080"
   }
 }
