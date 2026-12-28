@@ -1021,7 +1021,7 @@ function countBody() {
     frag.appendChild(el('p', 'note', `${t('countLayer')}: ${state.countLayer || '—'}`));
   }
 
-  const pick = el('button', null, t('countPickAnother'));
+  const pick = el('button', 'btn-block', t('countPickAnother'));
   pick.type = 'button';
   pick.addEventListener('click', () => {
     closeSheet();
@@ -1033,7 +1033,7 @@ function countBody() {
   });
   frag.appendChild(pick);
 
-  const csv = el('button', null, t('exportCsv'));
+  const csv = el('button', 'btn-block', t('exportCsv'));
   csv.type = 'button';
   csv.addEventListener('click', () => {
     const blob = new Blob([toCSV(state.countRows || [])], { type: 'text/csv' });
