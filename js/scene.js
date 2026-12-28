@@ -257,15 +257,35 @@ export function buildScene(doc, opts = {}) {
         break;
       }
       case EntityType.Hatch: {
+        // A hatch is a pattern fill in AutoCAD; the boundary itself is not drawn.
+        // We cannot generate hatch patterns, so a pattern hatch is shown as a
+        // light tint of its region. Its islands are not drawn either: a hatch
+        // with eighteen boundary paths (real case: an insulation hatch) turned
+        // into a fan of slivers that crossed the whole sheet.
         const paths = e.hatchPaths && e.hatchPaths.length ? e.hatchPaths : [{ pts: e.vertices, closed: true }];
+        let biggest = null;
+        let biggestArea = -1;
         for (const path of paths) {
-          if (!path.pts || path.pts.length < 2) continue;
-          const pts = path.pts.map((v) => applyM(m, v));
-          if (e.solidFill) {
-            prims.push({ kind: 'fillpoly', pts, closed: true, color, fillAlpha: theme === 'mono' ? 0.22 : 0.3, lwMm: 0, id: owner });
-          } else {
-            prims.push({ kind: 'poly', pts, closed: true, color, lwMm: Math.max(width * 0.7, 0.13), id: owner });
+          if (!path.pts || path.pts.length < 3) continue;
+          let area = 0;
+          for (let i = 0; i < path.pts.length; i += 1) {
+            const a = path.pts[i];
+            const b = path.pts[(i + 1) % path.pts.length];
+            area += a.x * b.y - b.x * a.y;
           }
+          area = Math.abs(area) / 2;
+          if (area > biggestArea) { biggestArea = area; biggest = path; }
+        }
+        if (biggest) {
+          prims.push({
+            kind: 'fillpoly',
+            pts: biggest.pts.map((v) => applyM(m, v)),
+            closed: true,
+            color,
+            fillAlpha: e.solidFill ? (theme === 'mono' ? 0.22 : 0.3) : 0.12,
+            lwMm: 0,
+            id: owner,
+          });
         }
         break;
       }
