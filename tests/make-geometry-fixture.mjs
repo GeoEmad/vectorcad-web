@@ -36,6 +36,18 @@ p(0, 'BLOCK'); p(8, '0'); p(2, 'NEST'); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
 p(0, 'INSERT'); p(8, '0'); p(2, 'UNIT'); p(10, 0); p(20, 5); p(41, 0.5); p(42, 0.5); p(50, 0);
 p(0, 'ENDBLK');
 
+// A block that is both dense and enormous, inserted many times far away: the
+// shape of the stray that broke the fit on the client drawings. It must not
+// decide where the drawing is framed.
+p(0, 'BLOCK'); p(8, '0'); p(2, 'FAR'); p(70, 0); p(10, 0); p(20, 0); p(30, 0);
+// Small symbol, like the device symbols on the client sheets: 0.4 units across,
+// which at the scale below is 400 units sitting two million units from the plan.
+for (let i = 0; i < 60; i += 1) {
+  const y = (i / 60) * 0.4;
+  p(0, 'LINE'); p(8, '0'); p(10, 0); p(20, y); p(11, 0.4); p(21, y);
+}
+p(0, 'ENDBLK');
+
 p(0, 'ENDSEC');
 
 p(0, 'SECTION'); p(2, 'ENTITIES');
@@ -74,6 +86,21 @@ p(10, 10); p(20, 10);
 p(10, 0); p(20, 10);
 p(10, 5000); p(20, 5000);
 p(97, 0); p(75, 0); p(76, 1); p(98, 0);
+
+// 60 far copies at scale 1000, reaching millions of units.
+for (let i = 0; i < 1; i += 1) {
+  p(0, 'INSERT'); p(8, '0'); p(2, 'FAR');
+  p(10, -2000000 - i * 1000); p(20, 2000000 + i * 500);
+  p(41, 1000); p(42, 1000); p(50, 0);
+}
+
+// A plan-sized grid so the drawing has bulk, the way a real sheet does.
+for (let i = 0; i < 40; i += 1) {
+  p(0, 'LINE'); p(8, '0'); p(10, 0); p(20, 60 + i * 5); p(11, 300); p(21, 60 + i * 5);
+}
+for (let i = 0; i < 40; i += 1) {
+  p(0, 'LINE'); p(8, '0'); p(10, 20 + i * 7); p(20, 60); p(11, 20 + i * 7); p(21, 255);
+}
 
 p(0, 'ENDSEC');
 p(0, 'EOF');

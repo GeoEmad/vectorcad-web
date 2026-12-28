@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadFromBytes } from '../js/dxf.js';
-import { buildScene } from '../js/scene.js';
+import { buildScene, coreExtents } from '../js/scene.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, 'fixtures', 'synthetic-geometry.dxf');
@@ -27,8 +27,8 @@ const points = prims.filter((p) => p.pts).flatMap((p) => p.pts);
 const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
 const hasPoint = (x, y, tol = 1e-6) => points.some((p) => near(p.x, x, tol) && near(p.y, y, tol));
 
-check('the fixture parses as a drawing with six entities', () => {
-  assert.equal(doc.entities.length, 6);
+check('the fixture parses as a drawing with 87 entities: the symbol cases, one far block and the plan grid', () => {
+  assert.equal(doc.entities.length, 87);
 });
 
 check('a scaled insert places its block at the right size', () => {
@@ -70,10 +70,21 @@ check('a hatch boundary keeps its fill inside its own loop', () => {
   }
 });
 
-check('nothing is drawn outside the fixture bounds', () => {
-  for (const p of points) {
+check('a dense block far away does not decide the fit', () => {
+  const all = buildScene(doc, { theme: 'mono', blockSymbolWorld: 1 });
+  const box = coreExtents(all.map((p) => p.bbox), doc.extents(true));
+  // The drawing lives in 0..310 by 0..41; the far copies reach millions.
+  assert.ok(box.isValid(), 'a fit box came back');
+  assert.ok(box.maxX - box.minX < 1000, `fit width too wide: ${Math.round(box.maxX - box.minX)}`);
+  assert.ok(box.minX > -100 && box.maxX < 400, `fit box off the drawing: ${Math.round(box.minX)}..${Math.round(box.maxX)}`);
+});
+
+check('nothing is drawn outside the fixture bounds, the far block aside', () => {
+  const farIds = new Set(doc.entities.filter((e) => e.blockName === 'FAR').map((e) => e.id));
+  const near = prims.filter((p) => !farIds.has(p.id)).flatMap((p) => p.pts || []);
+  for (const p of near) {
     assert.ok(p.x >= -1 && p.x <= 310, `x out of bounds: ${p.x}`);
-    assert.ok(p.y >= -1 && p.y <= 41, `y out of bounds: ${p.y}`);
+    assert.ok(p.y >= -1 && p.y <= 260, `y out of bounds: ${p.y}`);
   }
 });
 

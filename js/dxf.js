@@ -272,8 +272,12 @@ function parseHatch(rec, e) {
       else if (edge.type === 3) edge.ratio = pair.num();
       continue;
     }
-    if (c === 50) { edge.a0 = pair.num(); edge.t0 = (edge.a0 * Math.PI) / 180; continue; }
-    if (c === 51) { edge.a1 = pair.num(); edge.t1 = (edge.a1 * Math.PI) / 180; continue; }
+    // For an arc edge, 50/51 are start and end angle in degrees. For an ellipse
+    // edge they are the start and end parameter in radians, so they must not be
+    // converted; doing so swept the wrong part of the ellipse and drew the fill
+    // as a fan of chords.
+    if (c === 50) { edge.a0 = pair.num(); edge.t0 = edge.type === 3 ? edge.a0 : (edge.a0 * Math.PI) / 180; continue; }
+    if (c === 51) { edge.a1 = pair.num(); edge.t1 = edge.type === 3 ? edge.a1 : (edge.a1 * Math.PI) / 180; continue; }
     if (c === 73) { edge.ccw = pair.int() !== 0; continue; }
   }
   flushEdge();
