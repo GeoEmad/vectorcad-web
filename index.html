@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="VectorCAD">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="VectorCAD — open, measure, count and print DXF drawings on your phone.">
+<title>VectorCAD — DXF</title>
+<link rel="stylesheet" href="css/app.css">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e13'/%3E%3Cpath d='M14 46V22h10l8 12 8-12h10v24' stroke='%232dd4a7' stroke-width='4' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="hdr">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M4 26V7h6l6 9 6-9h6v19" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      <span class="brand-name">VectorCAD</span>
+    </div>
+    <div class="hdr-actions">
+      <button class="chip" id="btnLang" type="button">EN</button>
+      <button class="btn-open" id="btnOpen" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5l2 2h9v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <span data-i18n="open">فتح ملف</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="stage" id="stage">
+    <canvas id="cad" aria-label="CAD drawing"></canvas>
+
+    <div class="hud" id="hud" hidden>
+      <span class="hud-file" id="hudFile"></span>
+      <span class="hud-dot">·</span>
+      <span id="hudUnits"></span>
+      <span class="hud-dot">·</span>
+      <span id="hudEnts"></span>
+    </div>
+
+    <div class="readout" id="readout" hidden></div>
+
+    <div class="zoombar">
+      <button type="button" id="btnZoomIn" aria-label="Zoom in">+</button>
+      <button type="button" id="btnZoomOut" aria-label="Zoom out">−</button>
+    </div>
+
+    <div class="empty" id="empty">
+      <div class="empty-card">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><path d="M8 38V14h10l6 8 6-8h10v24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/><path d="M8 43h32" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" opacity=".45"/></svg>
+        </div>
+        <h1 data-i18n="emptyTitle">افتح رسم DXF</h1>
+        <p data-i18n="emptyBody">اختر ملف DWG أو DXF من تطبيق الملفات. يُقرأ الملف على الجهاز ويُعرض الرسم كاملًا مع الطبقات والبلوكات والوحدات.</p>
+        <button class="btn-primary btn-lg" id="btnOpen2" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5l2 2h9v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          <span data-i18n="open">فتح ملف</span>
+        </button>
+        <button class="btn-ghost" id="btnSample" type="button" data-i18n="sample">عرض رسم تجريبي</button>
+        <p class="empty-note" data-i18n="emptyNote">يعمل بدون إنترنت بعد أول تحميل. لا يُرفع أي ملف إلى أي خادم.</p>
+      </div>
+    </div>
+  </main>
+
+  <nav class="dock" id="dock">
+    <button class="dock-btn" type="button" data-sheet="measure">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15.5 15.5 3 21 8.5 8.5 21z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 10.5l2 2M11 7.5l2 2M5 13.5l2 2" stroke="currentColor" stroke-width="1.4"/></svg>
+      <span data-i18n="measure">قياس</span>
+    </button>
+    <button class="dock-btn" type="button" data-sheet="layers">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m3 13 9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+      <span data-i18n="layers">الطبقات</span>
+    </button>
+    <button class="dock-btn" type="button" data-sheet="count">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M14 17h6M17 14v6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <span data-i18n="count">العدّ</span>
+    </button>
+    <button class="dock-btn" type="button" data-sheet="print">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V4h10v5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><rect x="4" y="9" width="16" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7 16h10v4H7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+      <span data-i18n="print">طباعة</span>
+    </button>
+    <button class="dock-btn" type="button" id="btnFit">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span data-i18n="fit">ملاءمة</span>
+    </button>
+  </nav>
+
+  <section class="sheet" id="sheet" hidden role="dialog" aria-modal="false" aria-labelledby="sheetTitle">
+    <div class="sheet-head">
+      <h2 id="sheetTitle"></h2>
+      <button class="sheet-close" id="sheetClose" type="button" aria-label="close">✕</button>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </section>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <div class="overlay" id="overlay" hidden>
+    <div class="overlay-card">
+      <div class="spinner" id="spinner" aria-hidden="true"></div>
+      <p class="overlay-title" id="overlayText"></p>
+      <pre class="overlay-detail" id="overlayDetail" hidden></pre>
+      <button class="btn-block primary" id="overlayClose" type="button" hidden data-i18n="ok">حسنًا</button>
+    </div>
+  </div>
+</div>
+
+<div id="print-root"></div>
+<style id="page-style"></style>
+<input type="file" id="fileInput" class="file-input" tabindex="-1">
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

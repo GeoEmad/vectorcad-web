@@ -1,0 +1,11 @@
+{
+  "name": "vectorcad-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "VectorCAD for the browser: open, measure, count and print DXF drawings on a phone.",
+  "scripts": {
+    "test": "node tests/cadcore.test.mjs",
+    "serve": "python3 -m http.server 8080"
+  }
+}

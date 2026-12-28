@@ -1,0 +1,1085 @@
+// VectorCAD web — UI wiring.
+// Engine modules are ports of the iOS CADCore; this file is the phone-facing app.
+
+import { Camera } from './camera.js';
+import { BBox } from './geometry.js';
+import { loadFromBytes, saveToString } from './dxf.js';
+import { buildScene } from './scene.js';
+import { renderScene, drawOverlay } from './render.js';
+import { countBlocks, toCSV, totalCount } from './blocks.js';
+import { measureDistance, measureContinuous } from './measure.js';
+import { unitsSuffix, unitToMm, EntityType, Document } from './entities.js';
+import { buildPlotSVG, PAPER_SIZES } from './svgplot.js';
+import { dwgToDxf, dwgSignature, dwgVersionLabel, describeDwgError } from './dwg.js';
+import { aciToHex } from './aci.js';
+import { t, setLang, getLang, applyStatic } from './i18n.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('cad');
+const ctx = canvas.getContext('2d');
+const stage = $('stage');
+const hud = $('hud');
+const hudFile = $('hudFile');
+const hudUnits = $('hudUnits');
+const hudEnts = $('hudEnts');
+const readout = $('readout');
+const emptyEl = $('empty');
+const sheet = $('sheet');
+const sheetTitle = $('sheetTitle');
+const sheetBody = $('sheetBody');
+const toastEl = $('toast');
+const fileInput = $('fileInput');
+const printRoot = $('print-root');
+const pageStyle = $('page-style');
+const overlay = $('overlay');
+const spinner = $('spinner');
+const overlayText = $('overlayText');
+const overlayDetail = $('overlayDetail');
+const overlayClose = $('overlayClose');
+
+const state = {
+  doc: null,
+  scene: null,
+  cam: new Camera(),
+  dpr: 1,
+  w: 0,
+  h: 0,
+  mode: 'view', // view | measure | window
+  measureKind: 'dist', // dist | path | area
+  points: [],
+  window: null,
+  highlight: null,
+  snap: true,
+  cursor: null,
+  countRows: [],
+  countScope: null,
+  countWindow: null,
+  sheet: null,
+  print: { paper: 'a4', orientation: 'auto', colorMode: 'mono', scale: 'fit' },
+};
+
+/* ------------------------------------------------------------------ utils */
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+let toastTimer = null;
+function toast(msg, isError = false) {
+  toastEl.textContent = msg;
+  toastEl.className = `toast${isError ? ' error' : ''}`;
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, isError ? 5200 : 2600);
+}
+
+function showBusy(text) {
+  overlay.hidden = false;
+  spinner.hidden = false;
+  overlayClose.hidden = true;
+  overlayDetail.hidden = true;
+  overlayDetail.textContent = '';
+  overlayText.textContent = text;
+}
+
+function showError(title, detail) {
+  overlay.hidden = false;
+  spinner.hidden = true;
+  overlayText.textContent = title;
+  overlayDetail.textContent = detail || '';
+  overlayDetail.hidden = !detail;
+  overlayClose.hidden = false;
+}
+
+function hideOverlay() {
+  overlay.hidden = true;
+}
+
+const nextPaint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+
+const fmtNum = (v, maxFrac = 2) =>
+  Number.isFinite(v)
+    ? v.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: maxFrac })
+    : '—';
+
+const NEXT_UNIT = {
+  1: { f: 1 / 12, s: 'ft' },      // inches -> feet
+  2: { f: 1 / 5280, s: 'mi' },    // feet -> miles
+  4: { f: 1 / 1000, s: 'm' },     // mm -> m
+  5: { f: 1 / 100, s: 'm' },      // cm -> m
+  6: { f: 1 / 1000, s: 'km' },    // m -> km
+};
+
+function lengthText(v, units) {
+  const suf = unitsSuffix(units);
+  const primary = `${fmtNum(v, 2)} ${suf}`;
+  const next = NEXT_UNIT[units];
+  let secondary = null;
+  if (next) {
+    const alt = v * next.f;
+    if (Math.abs(alt) >= 1) secondary = `${fmtNum(alt, 2)} ${next.s}`;
+  }
+  return { primary, secondary };
+}
+
+function areaText(v, units) {
+  const suf = unitsSuffix(units);
+  const primary = `${fmtNum(v, 2)} ${suf}²`;
+  let secondary = null;
+  if (units === 4) secondary = `${fmtNum(v / 1e6, 2)} m²`;
+  else if (units === 5) secondary = `${fmtNum(v / 1e4, 2)} m²`;
+  else if (units === 6) secondary = `${fmtNum(v / 1e6, 2)} km²`;
+  else if (units === 1) secondary = `${fmtNum(v / 144, 2)} ft²`;
+  if (secondary && Math.abs(v) < 1e-9) secondary = null;
+  return { primary, secondary };
+}
+
+function download(filename, text, mime) {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+/* -------------------------------------------------------------- rendering */
+
+let rafPending = false;
+function requestRender() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => { rafPending = false; draw(); });
+}
+
+function rebuildScene() {
+  if (!state.doc) { state.scene = null; return; }
+  const ext = state.doc.extents(false);
+  const sym = Math.max(ext.width || 1, ext.height || 1) / 60;
+  state.scene = buildScene(state.doc, {
+    theme: 'dark',
+    blockSymbolWorld: sym,
+    highlight: state.highlight,
+  });
+}
+
+function draw() {
+  if (!state.w || !state.h) return;
+  ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+  ctx.fillStyle = '#0b0e13';
+  ctx.fillRect(0, 0, state.w, state.h);
+  if (!state.doc) return;
+  if (!state.scene) rebuildScene();
+  renderScene(ctx, state.scene, state.cam, {
+    width: state.w,
+    height: state.h,
+    dpr: state.dpr,
+    background: '#0b0e13',
+    units: state.doc.units,
+  });
+  drawOverlay(ctx, state.cam, {
+    points: state.mode === 'measure' || state.points.length ? state.points : [],
+    window: state.window,
+    cursor: state.cursor,
+    closePath: state.measureKind === 'area',
+  }, { dpr: state.dpr });
+}
+
+function resizeCanvas() {
+  const rect = stage.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  if (w === state.w && h === state.h && dpr === state.dpr) return;
+  state.w = w;
+  state.h = h;
+  state.dpr = dpr;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  if (state.doc && !state.fitted) { fitView(); state.fitted = true; }
+  requestRender();
+}
+
+function fitView() {
+  if (!state.doc) return;
+  const box = state.doc.extents(true);
+  state.cam.fit(box.isValid() ? box : new BBox(0, 0, 100, 100), state.w, state.h, 0.09);
+  requestRender();
+}
+
+function updateHud() {
+  if (!state.doc) { hud.hidden = true; return; }
+  hud.hidden = false;
+  hudFile.textContent = state.doc.name;
+  hudUnits.textContent = unitsSuffix(state.doc.units);
+  const kind = state.doc.sourceKind === 'dwg' ? 'DWG' : 'DXF';
+  hudEnts.textContent = `${state.doc.entities.length} ${t('entities')} · ${kind}`;
+}
+
+/* ------------------------------------------------------------ interaction */
+
+const pointers = new Map();
+let drag = null;
+let pinch = null;
+let lastTap = { t: 0, x: 0, y: 0 };
+let winStart = null;
+
+const localPoint = (e) => {
+  const r = canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+};
+
+function snapPoint(world) {
+  if (!state.snap || !state.doc) return { p: world, snapped: false };
+  const aperture = 14 / state.cam.scale;
+  let best = null;
+  let bestD = aperture;
+  const consider = (p) => {
+    if (!p) return;
+    const d = Math.hypot(p.x - world.x, p.y - world.y);
+    if (d < bestD) { bestD = d; best = p; }
+  };
+  for (const e of state.doc.entities) {
+    if (!state.doc.isLayerVisible(e.layer)) continue;
+    if (e.type === EntityType.Line) {
+      consider(e.start); consider(e.end);
+      consider({ x: (e.start.x + e.end.x) / 2, y: (e.start.y + e.end.y) / 2 });
+    } else if (e.type === EntityType.Polyline) {
+      for (let i = 0; i < e.vertices.length; i++) {
+        consider(e.vertices[i]);
+        if (i + 1 < e.vertices.length) {
+          const a = e.vertices[i];
+          const b = e.vertices[i + 1];
+          consider({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        }
+      }
+    } else if (e.type === EntityType.Circle || e.type === EntityType.Arc) {
+      consider(e.center);
+      consider({ x: e.center.x + e.radius, y: e.center.y });
+      consider({ x: e.center.x - e.radius, y: e.center.y });
+      consider({ x: e.center.x, y: e.center.y + e.radius });
+      consider({ x: e.center.x, y: e.center.y - e.radius });
+    } else {
+      consider(e.center);
+    }
+  }
+  return best ? { p: best, snapped: true } : { p: world, snapped: false };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!state.doc) return;
+  canvas.setPointerCapture(e.pointerId);
+  const p = localPoint(e);
+  pointers.set(e.pointerId, p);
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch = {
+      dist: Math.hypot(a.x - b.x, a.y - b.y),
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+    drag = null;
+    winStart = null;
+  } else if (pointers.size === 1) {
+    drag = { x: p.x, y: p.y, tx: state.cam.tx, ty: state.cam.ty, moved: false, t0: performance.now() };
+    if (state.mode === 'window') {
+      winStart = state.cam.toWorld(p);
+      state.window = BBox.fromCorners(winStart, winStart);
+    }
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!state.doc) return;
+  const p = localPoint(e);
+  if (!pointers.has(e.pointerId)) {
+    state.cursor = state.cam.toWorld(p);
+    if (state.mode === 'measure') requestRender();
+    return;
+  }
+  pointers.set(e.pointerId, p);
+
+  if (pointers.size >= 2 && pinch) {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (pinch.dist > 0) {
+      state.cam.zoomAt(mid, dist / pinch.dist);
+      state.cam.pan(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
+    }
+    pinch = { dist, mid };
+    requestRender();
+    return;
+  }
+
+  if (!drag) return;
+  const dx = p.x - drag.x;
+  const dy = p.y - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) > 6) drag.moved = true;
+
+  if (state.mode === 'window' && winStart) {
+    const now = state.cam.toWorld(p);
+    state.window = BBox.fromCorners(winStart, now);
+    updateReadout();
+    requestRender();
+    return;
+  }
+  if (drag.moved) {
+    state.cam.tx = drag.tx + dx;
+    state.cam.ty = drag.ty + dy;
+    requestRender();
+  }
+  state.cursor = state.cam.toWorld(p);
+});
+
+function endPointer(e) {
+  const had = pointers.has(e.pointerId);
+  pointers.delete(e.pointerId);
+  if (e.pointerType !== 'mouse') state.cursor = null;
+  if (pointers.size < 2) pinch = null;
+  if (!had) return;
+
+  if (pointers.size === 0) {
+    if (state.mode === 'window' && winStart) {
+      const w = state.window;
+      winStart = null;
+      const minPx = 12;
+      const small = !w || (w.width * state.cam.scale < minPx && w.height * state.cam.scale < minPx);
+      if (small) {
+        state.window = null;
+        toast(t('hintWindow'));
+      } else {
+        runCount('window');
+      }
+      requestRender();
+      return;
+    }
+    if (drag && !drag.moved && performance.now() - drag.t0 < 600) {
+      const now = performance.now();
+      const isDouble = now - lastTap.t < 320 && Math.hypot(drag.x - lastTap.x, drag.y - lastTap.y) < 32;
+      lastTap = { t: now, x: drag.x, y: drag.y };
+      if (isDouble && state.mode === 'view') {
+        state.cam.zoomAt({ x: drag.x, y: drag.y }, 1.8);
+        requestRender();
+      } else if (state.mode === 'measure') {
+        const world = state.cam.toWorld({ x: drag.x, y: drag.y });
+        const { p } = snapPoint(world);
+        addMeasurePoint(p);
+      }
+    }
+    drag = null;
+  }
+}
+
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+
+canvas.addEventListener('wheel', (e) => {
+  if (!state.doc) return;
+  e.preventDefault();
+  const p = localPoint(e);
+  const factor = Math.exp(-e.deltaY * 0.0016);
+  state.cam.zoomAt(p, factor);
+  requestRender();
+}, { passive: false });
+
+/* --------------------------------------------------------------- readout */
+
+function addMeasurePoint(world) {
+  if (state.measureKind === 'dist') {
+    if (state.points.length >= 2) state.points = [world];
+    else state.points = [...state.points, world];
+  } else {
+    state.points = [...state.points, world];
+  }
+  updateReadout();
+  requestRender();
+}
+
+function clearMeasurement() {
+  state.points = [];
+  updateReadout();
+  requestRender();
+}
+
+function updateReadout() {
+  if (!state.doc) { readout.hidden = true; return; }
+  const units = state.doc.units;
+  const pts = state.points;
+
+  if (state.mode === 'window') {
+    const w = state.window;
+    let sub = '';
+    if (w && w.isValid() && (w.width > 0 || w.height > 0)) {
+      const ww = lengthText(w.width, units).primary;
+      const hh = lengthText(w.height, units).primary;
+      sub = `${t('windowSize')}: ${ww} × ${hh}`;
+    }
+    readout.innerHTML = `
+      <div class="ro-head"><span class="ro-title">${t('countWindow')}</span><button class="ro-done" data-ro-action="done">${t('done')}</button></div>
+      <div class="ro-main" style="font-size:15px">${t('hintWindow')}</div>
+      ${sub ? `<div class="ro-sub">${sub}</div>` : ''}`;
+    readout.hidden = false;
+    return;
+  }
+
+  if (state.mode !== 'measure' && !pts.length) { readout.hidden = true; return; }
+
+  const kind = state.measureKind;
+  const head = (title) => `<div class="ro-head"><span class="ro-title">${title}</span>
+    <button class="ro-done" data-ro-action="${state.mode === 'measure' ? 'done' : 'clear'}">${state.mode === 'measure' ? t('done') : t('clear')}</button></div>`;
+
+  let html = '';
+
+  if (kind === 'dist') {
+    if (pts.length === 1) {
+      html = head(t('modeDist')) + `<div class="ro-main" style="font-size:15px">${t('hintDist')}</div>`;
+    } else if (pts.length >= 2) {
+      const m = measureDistance(pts[0], pts[1], units);
+      const L = lengthText(m.distance, units);
+      html = head(t('modeDist')) +
+        `<div class="ro-main">${L.primary}</div>` +
+        (L.secondary ? `<div class="ro-sub">${L.secondary}</div>` : '') +
+        `<div class="ro-rows">
+           <div class="ro-row"><span>${t('angle')}</span><span>${fmtNum(m.angleDeg, 1)}°</span></div>
+           <div class="ro-row"><span>Δx</span><span>${lengthText(Math.abs(m.dx), units).primary}</span></div>
+           <div class="ro-row"><span>Δy</span><span>${lengthText(Math.abs(m.dy), units).primary}</span></div>
+         </div>`;
+    } else {
+      html = head(t('modeDist')) + `<div class="ro-main" style="font-size:15px">${t('hintDist')}</div>`;
+    }
+  } else if (kind === 'path') {
+    if (pts.length < 2) {
+      html = head(t('modePath')) + `<div class="ro-main" style="font-size:15px">${t('hintPath')}</div>`;
+    } else {
+      const res = measureContinuous(pts, units);
+      const T = lengthText(res.totalLength, units);
+      const last = res.segments[res.segments.length - 1];
+      html = head(t('modePath')) +
+        `<div class="ro-main">${T.primary}</div>` +
+        (T.secondary ? `<div class="ro-sub">${T.secondary}</div>` : '') +
+        `<div class="ro-rows">
+           <div class="ro-row"><span>${t('lastSeg')}</span><span>${lengthText(last.length, units).primary}</span></div>
+           <div class="ro-row"><span>${t('angle')}</span><span>${fmtNum(last.angleDeg, 1)}°</span></div>
+           <div class="ro-row"><span>${t('segments')}</span><span>${res.segments.length}</span></div>
+         </div>`;
+    }
+  } else {
+    if (pts.length < 3) {
+      html = head(t('modeArea')) + `<div class="ro-main" style="font-size:15px">${t('hintArea')}</div>`;
+    } else {
+      const res = measureContinuous(pts, units);
+      const A = areaText(res.closedArea, units);
+      const P = lengthText(res.closedPerimeter, units);
+      html = head(t('modeArea')) +
+        `<div class="ro-main">${A.primary}</div>` +
+        (A.secondary ? `<div class="ro-sub">${A.secondary}</div>` : '') +
+        `<div class="ro-rows">
+           <div class="ro-row"><span>${t('perimeter')}</span><span>${P.primary}</span></div>
+           <div class="ro-row"><span>${t('pointsN')}</span><span>${pts.length}</span></div>
+         </div>`;
+    }
+  }
+
+  readout.innerHTML = html;
+  readout.hidden = false;
+}
+
+readout.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-ro-action]');
+  if (!btn) return;
+  const action = btn.dataset.roAction;
+  if (action === 'done') {
+    if (state.mode === 'window') { state.mode = 'view'; }
+    else { state.mode = 'view'; }
+    updateReadout();
+  } else if (action === 'clear') {
+    clearMeasurement();
+  }
+});
+
+/* ----------------------------------------------------------- file loading */
+
+
+async function openFile(file) {
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await openBytes(file.name, bytes);
+  } catch (err) {
+    toast(t('errParse'), true);
+  }
+}
+
+/** One entry point for both formats: binary DWG goes through LibreDWG, text goes straight to the codec. */
+async function openBytes(name, bytes) {
+  const sig = dwgSignature(bytes);
+  if (sig) { await openDwg(name, bytes, sig); return; }
+  loadBytes(bytes, name);
+}
+
+async function openDwg(name, bytes, sig) {
+  showBusy(t('dwgReading', { v: `${sig} · ${dwgVersionLabel(sig)}` }));
+  await nextPaint();
+  try {
+    const { bytes: dxfBytes } = await dwgToDxf(bytes);
+    const doc = loadBytes(dxfBytes, name, true);
+    if (!doc) {
+      showError(t('dwgFailed'), `${sig} · ${dwgVersionLabel(sig)}\n\n${t('errParse')}`);
+      return;
+    }
+    doc.formatVersion = `${sig} (DWG ${dwgVersionLabel(sig)})`;
+    doc.sourceKind = 'dwg';
+    setDoc(doc);
+    hideOverlay();
+    if (!doc.entities.length) toast(t('dwgEmpty'), true);
+    else toast(t('opened', { name }));
+  } catch (err) {
+    const d = describeDwgError(err);
+    showError(t('dwgFailed'), [d.summary, d.detail].filter(Boolean).join('\n\n'));
+  }
+}
+
+function loadBytes(bytes, name, quiet) {
+  const doc = new Document();
+  doc.name = name;
+  const res = loadFromBytes(bytes, doc);
+  if (!res.success) {
+    if (!quiet) toast(t('errParse'), true);
+    return null;
+  }
+  setDoc(res.doc);
+  if (!quiet) {
+    if (!res.doc.entities.length) toast(t('emptyDoc'), true);
+    else toast(t('opened', { name }));
+  }
+  return res.doc;
+}
+
+function setDoc(doc) {
+  if (!doc.sourceKind) doc.sourceKind = 'dxf';
+  state.doc = doc;
+  state.scene = null;
+  state.points = [];
+  state.window = null;
+  state.highlight = null;
+  state.countRows = [];
+  state.countScope = null;
+  state.countWindow = null;
+  state.mode = 'view';
+  state.fitted = false;
+  emptyEl.hidden = true;
+  closeSheet();
+  readout.hidden = true;
+  updateHud();
+  resizeCanvas();
+  fitView();
+  state.fitted = true;
+  requestRender();
+}
+
+async function loadSample() {
+  try {
+    const r = await fetch('samples/MEP_FloorPlan_Sample.dxf');
+    if (!r.ok) throw new Error('missing');
+    loadBytes(new Uint8Array(await r.arrayBuffer()), 'MEP_FloorPlan_Sample.dxf');
+  } catch (err) {
+    toast(t('errParse'), true);
+  }
+}
+
+$('btnOpen').addEventListener('click', () => fileInput.click());
+$('btnOpen2').addEventListener('click', () => fileInput.click());
+$('btnSample').addEventListener('click', loadSample);
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files && fileInput.files[0];
+  if (f) openFile(f);
+  fileInput.value = '';
+});
+
+stage.addEventListener('dragover', (e) => { e.preventDefault(); });
+stage.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) openFile(f);
+});
+
+/* ----------------------------------------------------------------- sheets */
+
+function openSheet(kind) {
+  state.sheet = kind;
+  sheetTitle.textContent = t(`${kind}Title`);
+  sheetBody.innerHTML = '';
+  sheetBody.appendChild(BUILDERS[kind]());
+  sheet.hidden = false;
+  document.querySelectorAll('.dock-btn[data-sheet]').forEach((b) => {
+    b.setAttribute('aria-expanded', String(b.dataset.sheet === kind));
+  });
+}
+
+function closeSheet() {
+  state.sheet = null;
+  sheet.hidden = true;
+  document.querySelectorAll('.dock-btn[data-sheet]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+
+function refreshSheet() {
+  if (!state.sheet) return;
+  const top = sheetBody.scrollTop;
+  sheetBody.innerHTML = '';
+  sheetBody.appendChild(BUILDERS[state.sheet]());
+  sheetBody.scrollTop = top;
+}
+
+$('sheetClose').addEventListener('click', closeSheet);
+document.querySelectorAll('.dock-btn[data-sheet]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!state.doc) { toast(t('noDoc'), true); return; }
+    const kind = btn.dataset.sheet;
+    if (state.sheet === kind) closeSheet();
+    else openSheet(kind);
+  });
+});
+
+/* ---------------------------------------------------------------- measure */
+
+const TYPE_LABEL = {
+  blockref: 'blocksWord',
+  line: 'linesWord',
+  polyline: 'polylinesWord',
+  circle: 'circlesWord',
+  arc: 'arcsWord',
+  text: 'textsWord',
+  mtext: 'textsWord',
+  point: 'pointsWord',
+};
+
+function measureBody() {
+  const frag = document.createDocumentFragment();
+
+  const seg = el('div', 'seg');
+  for (const [kind, key] of [['dist', 'modeDist'], ['path', 'modePath'], ['area', 'modeArea']]) {
+    const b = el('button', null, t(key));
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(state.measureKind === kind));
+    b.addEventListener('click', () => {
+      state.measureKind = kind;
+      state.points = [];
+      state.mode = 'measure';
+      closeSheet();
+      updateReadout();
+      requestRender();
+    });
+    seg.appendChild(b);
+  }
+  frag.appendChild(seg);
+
+  const hintKey = state.measureKind === 'dist' ? 'hintDist' : state.measureKind === 'path' ? 'hintPath' : 'hintArea';
+  frag.appendChild(el('p', 'note', t(hintKey)));
+
+  if (state.points.length) {
+    const clear = el('button', 'btn-block', t('clear'));
+    clear.type = 'button';
+    clear.addEventListener('click', () => { clearMeasurement(); refreshSheet(); });
+    frag.appendChild(clear);
+  }
+
+  const details = el('details', 'adv');
+  const summary = el('summary', null, t('advanced'));
+  details.appendChild(summary);
+  const body = el('div', 'adv-body');
+
+  const snapRow = el('div', 'row');
+  const snapMain = el('div', 'row-main');
+  snapMain.appendChild(el('span', 'row-title', t('snap')));
+  snapRow.appendChild(snapMain);
+  const sw = el('button', 'switch');
+  sw.type = 'button';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-checked', String(state.snap));
+  sw.addEventListener('click', () => {
+    state.snap = !state.snap;
+    sw.setAttribute('aria-checked', String(state.snap));
+  });
+  snapRow.appendChild(sw);
+  body.appendChild(snapRow);
+  body.appendChild(el('p', 'note', t('snap') + ': ' + (state.snap ? 'On' : 'Off')));
+
+  details.appendChild(body);
+  frag.appendChild(details);
+  return frag;
+}
+
+/* ------------------------------------------------------------------ count */
+
+function runCount(scope) {
+  if (!state.doc) { toast(t('noDoc'), true); return; }
+  if (scope === 'window' && !state.window) return;
+  state.countRows = countBlocks(state.doc, scope === 'window' ? state.window : null);
+  state.countScope = scope;
+  state.countWindow = scope === 'window' ? state.window : null;
+  state.mode = 'view';
+  state.highlight = null;
+  rebuildScene();
+  updateReadout();
+  openSheet('count');
+  requestRender();
+}
+
+function countBody() {
+  const frag = document.createDocumentFragment();
+
+  const seg = el('div', 'seg');
+  const bFull = el('button', null, t('countAll'));
+  bFull.type = 'button';
+  bFull.setAttribute('aria-pressed', String(state.countScope === 'full'));
+  bFull.addEventListener('click', () => runCount('full'));
+  const bWin = el('button', null, t('countWindow'));
+  bWin.type = 'button';
+  bWin.setAttribute('aria-pressed', String(state.countScope === 'window'));
+  bWin.addEventListener('click', () => {
+    closeSheet();
+    state.mode = 'window';
+    state.window = null;
+    updateReadout();
+    requestRender();
+  });
+  seg.appendChild(bFull);
+  seg.appendChild(bWin);
+  frag.appendChild(seg);
+
+  if (state.countRows && state.countRows.length) {
+    const list = el('div', 'count-list');
+    for (const row of state.countRows) {
+      const b = el('button', 'count-row');
+      b.type = 'button';
+      const on = state.highlight && state.highlight.has(row.instanceIds[0]);
+      b.setAttribute('aria-pressed', String(!!on));
+      const left = el('div');
+      left.appendChild(el('div', 'cr-name', row.blockName));
+      left.appendChild(el('div', 'cr-desc', row.description));
+      b.appendChild(left);
+      b.appendChild(el('div', 'cr-qty', String(row.quantity)));
+      b.addEventListener('click', () => {
+        const ids = new Set(row.instanceIds);
+        const same = state.highlight && state.highlight.size === ids.size && [...ids].every((i) => state.highlight.has(i));
+        state.highlight = same ? null : ids;
+        rebuildScene();
+        requestRender();
+        refreshSheet();
+      });
+      list.appendChild(b);
+    }
+    frag.appendChild(list);
+
+    const total = el('div', 'count-total');
+    total.appendChild(el('span', null, t('totalBlocks')));
+    total.appendChild(el('b', null, String(totalCount(state.countRows))));
+    frag.appendChild(total);
+
+    if (state.countScope === 'window' && state.countWindow) {
+      const w = state.countWindow;
+      frag.appendChild(el('p', 'note', `${t('windowSize')}: ${lengthText(w.width, state.doc.units).primary} × ${lengthText(w.height, state.doc.units).primary}`));
+    }
+
+    const csv = el('button', 'btn-block primary', t('exportCsv'));
+    csv.type = 'button';
+    csv.addEventListener('click', exportCsv);
+    frag.appendChild(csv);
+
+    const clearWin = el('button', 'btn-block', t('clearWindow'));
+    clearWin.type = 'button';
+    clearWin.addEventListener('click', () => {
+      state.window = null;
+      state.highlight = null;
+      rebuildScene();
+      requestRender();
+      refreshSheet();
+    });
+    if (state.window) frag.appendChild(clearWin);
+
+    frag.appendChild(el('p', 'note', t('tapRow')));
+    if (!state.countRows.length) frag.appendChild(el('p', 'note warn', t('noBlocks')));
+  } else if (state.countScope) {
+    frag.appendChild(el('p', 'note warn', t('noBlocks')));
+  } else {
+    frag.appendChild(el('p', 'note', t('countEmpty')));
+  }
+
+  return frag;
+}
+
+function exportCsv() {
+  if (!state.doc || !state.countRows.length) return;
+  const csv = '\uFEFF' + toCSV(state.countRows);
+  const base = (state.doc.name || 'drawing').replace(/\.dxf$/i, '');
+  const suffix = state.countScope === 'window' ? '_window' : '';
+  const name = `${base}_blocks${suffix}.csv`;
+  download(name, csv, 'text/csv;charset=utf-8');
+  toast(t('exported', { name }));
+}
+
+/* ----------------------------------------------------------------- layers */
+
+function layerTypeSummary(layerName) {
+  const counts = new Map();
+  for (const e of state.doc.entities) {
+    if (e.layer !== layerName) continue;
+    const key = TYPE_LABEL[e.type] || 'entities';
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const parts = [];
+  for (const [key, n] of counts) parts.push(`${n} ${t(key)}`);
+  return parts.join(' · ');
+}
+
+function layersBody() {
+  const frag = document.createDocumentFragment();
+  const rows = el('div', 'rows');
+
+  for (const layer of state.doc.layers.values()) {
+    const row = el('div', 'row');
+    const visible = state.doc.isLayerVisible(layer.name);
+    row.dataset.off = String(!visible);
+
+    const dot = el('span', 'dot');
+    dot.style.background = aciToHex(layer.colorAci, 'dark');
+    row.appendChild(dot);
+
+    const main = el('div', 'row-main');
+    main.appendChild(el('span', 'row-title', layer.name));
+    const sub = el('span', 'row-sub');
+    const bits = [layerTypeSummary(layer.name)];
+    if (layer.isFrozen) bits.push(t('layerFrozen'));
+    if (layer.isLocked) bits.push(t('layerLocked'));
+    sub.textContent = bits.filter(Boolean).join(' · ');
+    main.appendChild(sub);
+    row.appendChild(main);
+
+    const sw = el('button', 'switch');
+    sw.type = 'button';
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-checked', String(visible));
+    sw.setAttribute('aria-label', layer.name);
+    sw.addEventListener('click', () => {
+      if (state.doc.isLayerVisible(layer.name)) {
+        layer.isOn = false;
+      } else {
+        layer.isOn = true;
+        layer.isFrozen = false;
+      }
+      rebuildScene();
+      requestRender();
+      refreshSheet();
+    });
+    row.appendChild(sw);
+    rows.appendChild(row);
+  }
+  frag.appendChild(rows);
+
+  const showAll = el('button', 'btn-block', t('showAll'));
+  showAll.type = 'button';
+  showAll.addEventListener('click', () => {
+    for (const layer of state.doc.layers.values()) {
+      layer.isOn = true;
+      layer.isFrozen = false;
+    }
+    rebuildScene();
+    requestRender();
+    refreshSheet();
+  });
+  showAll.style.marginTop = '10px';
+  frag.appendChild(showAll);
+
+  const details = el('details', 'adv');
+  details.appendChild(el('summary', null, t('advanced')));
+  const body = el('div', 'adv-body');
+  const kv = el('div', 'kv');
+  const addKv = (k, v) => {
+    const r = el('div', 'kv-row');
+    r.appendChild(el('span', null, k));
+    r.appendChild(el('span', null, v));
+    kv.appendChild(r);
+  };
+  addKv(t('formatLabel'), state.doc.formatVersion);
+  addKv(t('source'), state.doc.sourceKind === 'dwg' ? 'DWG (LibreDWG → DXF)' : 'DXF');
+  addKv(t('unitsLabel'), unitsSuffix(state.doc.units));
+  addKv(t('entities'), String(state.doc.entities.length));
+  addKv(t('layersN'), String(state.doc.layers.size));
+  addKv(t('blocksN'), String(state.doc.blocks.size));
+  if (state.doc.skippedTypes && state.doc.skippedTypes.size) {
+    const parts = [...state.doc.skippedTypes.entries()].map(([k, n]) => `${k} ×${n}`);
+    addKv(t('skippedNote'), parts.join(', '));
+  }
+  body.appendChild(kv);
+
+  const exportBtn = el('button', 'btn-block', t('exportDxf'));
+  exportBtn.type = 'button';
+  exportBtn.style.marginTop = '10px';
+  exportBtn.addEventListener('click', () => {
+    const name = (state.doc.name || 'drawing').replace(/\.dxf$/i, '') + '_export.dxf';
+    download(name, saveToString(state.doc), 'application/dxf');
+    toast(t('exported', { name }));
+  });
+  body.appendChild(exportBtn);
+  body.appendChild(el('p', 'note', t('dwgNote')));
+  details.appendChild(body);
+  frag.appendChild(details);
+  return frag;
+}
+
+/* ------------------------------------------------------------------ print */
+
+function printSummaryText() {
+  const paper = PAPER_SIZES[state.print.paper];
+  const orient = state.print.orientation === 'auto' ? t('auto') : t(state.print.orientation);
+  const color = state.print.colorMode === 'color' ? t('color') : t('mono');
+  const scale = state.print.scale === 'fit' ? t('fitPage') : `1:${state.print.scale}`;
+  return `${paper.label} · ${orient} · ${color} · ${scale}`;
+}
+
+function printBody() {
+  const frag = document.createDocumentFragment();
+
+  const btn = el('button', 'btn-block primary', t('printNow'));
+  btn.type = 'button';
+  btn.addEventListener('click', doPrint);
+  frag.appendChild(btn);
+
+  const summary = el('p', 'note', printSummaryText());
+  frag.appendChild(summary);
+  frag.appendChild(el('p', 'note', t('printNote')));
+
+  const details = el('details', 'adv');
+  details.appendChild(el('summary', null, t('advanced')));
+  const body = el('div', 'adv-body');
+
+  const mkSelect = (labelKey, options, current, onChange) => {
+    const field = el('div', 'field');
+    const lab = el('label', null, t(labelKey));
+    const sel = el('select');
+    for (const [value, text] of options) {
+      const opt = el('option', null, text);
+      opt.value = value;
+      if (value === current) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener('change', () => {
+      onChange(sel.value);
+      summary.textContent = printSummaryText();
+    });
+    field.appendChild(lab);
+    field.appendChild(sel);
+    return field;
+  };
+
+  body.appendChild(mkSelect('paper', Object.values(PAPER_SIZES).map((p) => [p.key, p.label]), state.print.paper, (v) => { state.print.paper = v; }));
+  body.appendChild(mkSelect('orientation', [['auto', t('auto')], ['portrait', t('portrait')], ['landscape', t('landscape')]], state.print.orientation, (v) => { state.print.orientation = v; }));
+  body.appendChild(mkSelect('colorMode', [['mono', t('mono')], ['color', t('color')]], state.print.colorMode, (v) => { state.print.colorMode = v; }));
+  body.appendChild(mkSelect('scaleLabel', [['fit', t('fitPage')], ['20', '1:20'], ['50', '1:50'], ['100', '1:100'], ['200', '1:200']], state.print.scale, (v) => { state.print.scale = v; }));
+
+  details.appendChild(body);
+  frag.appendChild(details);
+  return frag;
+}
+
+function doPrint() {
+  if (!state.doc) { toast(t('noDoc'), true); return; }
+  const box = state.doc.extents(true);
+  if (!box.isValid()) { toast(t('emptyDoc'), true); return; }
+
+  const mono = state.print.colorMode !== 'color';
+  const ext = state.doc.extents(false);
+  const sym = Math.max(ext.width || 1, ext.height || 1) / 60;
+  const prims = buildScene(state.doc, { theme: mono ? 'mono' : 'light', blockSymbolWorld: sym });
+  const orientation = state.print.orientation === 'auto'
+    ? (box.width >= box.height ? 'landscape' : 'portrait')
+    : state.print.orientation;
+  const denominator = state.print.scale === 'fit' ? null : Number(state.print.scale);
+  const paper = PAPER_SIZES[state.print.paper];
+
+  const out = buildPlotSVG({
+    prims,
+    box,
+    paper,
+    orientation,
+    marginMm: 10,
+    title: state.doc.name,
+    subtitle: `${state.doc.entities.length} ${t('entities')} · ${unitsSuffix(state.doc.units)}`,
+    scaleLabel: denominator ? `1:${denominator}` : t('fitPage'),
+    denominator,
+    unitMm: unitToMm(state.doc.units),
+    colorMode: state.print.colorMode,
+    dateText: new Date().toLocaleDateString(getLang() === 'ar' ? 'ar-EG' : 'en-GB'),
+  });
+
+  printRoot.innerHTML = out.svg;
+  const w = orientation === 'landscape' ? paper.h : paper.w;
+  const h = orientation === 'landscape' ? paper.w : paper.h;
+  pageStyle.textContent = `@page { size: ${w}mm ${h}mm; margin: 0; }`;
+  setTimeout(() => window.print(), 80);
+}
+
+const BUILDERS = {
+  measure: measureBody,
+  layers: layersBody,
+  count: countBody,
+  print: printBody,
+};
+
+/* -------------------------------------------------------------------- misc */
+
+overlayClose.addEventListener('click', hideOverlay);
+
+$('btnFit').addEventListener('click', () => { fitView(); });
+
+$('btnZoomIn').addEventListener('click', () => {
+  if (!state.doc) return;
+  state.cam.zoomAt({ x: state.w / 2, y: state.h / 2 }, 1.45);
+  requestRender();
+});
+$('btnZoomOut').addEventListener('click', () => {
+  if (!state.doc) return;
+  state.cam.zoomAt({ x: state.w / 2, y: state.h / 2 }, 1 / 1.45);
+  requestRender();
+});
+
+function applyLanguage(next) {
+  const lang = setLang(next);
+  $('btnLang').textContent = lang === 'ar' ? 'EN' : 'عربي';
+  try { localStorage.setItem('vectorcad.lang', lang); } catch (err) { /* private mode */ }
+  updateHud();
+  if (state.doc) refreshSheet();
+  updateReadout();
+}
+
+$('btnLang').addEventListener('click', () => {
+  applyLanguage(getLang() === 'ar' ? 'en' : 'ar');
+});
+
+new ResizeObserver(() => resizeCanvas()).observe(stage);
+window.addEventListener('orientationchange', () => setTimeout(() => { resizeCanvas(); fitView(); }, 260));
+
+/* ------------------------------------------------------------ offline shell */
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => { /* offline shell is optional */ });
+  });
+}
+
+/* ------------------------------------------------------------------- boot */
+
+let savedLang = 'ar';
+try { savedLang = localStorage.getItem('vectorcad.lang') || 'ar'; } catch (err) { savedLang = 'ar'; }
+setLang(savedLang);
+$('btnLang').textContent = savedLang === 'ar' ? 'EN' : 'عربي';
+resizeCanvas();
+requestRender();
