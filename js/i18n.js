@@ -45,6 +45,7 @@ export const STRINGS = {
 
     modeDist: 'مسافة',
     modePath: 'مسار متصل',
+    modePathShort: 'مسار',
     modeArea: 'مساحة',
     hintDist: 'انقر على نقطتين على الرسم',
     hintPath: 'انقر على نقاط المسار واحدة تلو الأخرى',
@@ -166,6 +167,7 @@ export const STRINGS = {
 
     modeDist: 'Distance',
     modePath: 'Path',
+    modePathShort: 'Path',
     modeArea: 'Area',
     hintDist: 'Tap two points on the drawing',
     hintPath: 'Tap the path points one by one',

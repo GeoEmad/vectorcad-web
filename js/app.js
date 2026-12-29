@@ -859,7 +859,7 @@ function shelfButton(item) {
 
 function shelfItems(cat) {
   if (cat === 'measure') {
-    const items = [['dist', 'modeDist'], ['path', 'modePath'], ['area', 'modeArea']].map(([kind, key]) => ({
+    const items = [['dist', 'modeDist'], ['path', 'modePathShort'], ['area', 'modeArea']].map(([kind, key]) => ({
       icon: kind,
       label: key,
       pressed: state.mode === 'measure' && state.measureKind === kind,
