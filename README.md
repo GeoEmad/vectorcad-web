@@ -66,6 +66,36 @@ Two things make that survivable:
 2. The reader is called once (`dwg_write_dxf`), not read-then-written, which halves
    the WebAssembly heap peak.
 
+## How the drawing is framed
+
+Client drawings carry strays: a handful of objects copied millions of units away,
+or one block reference that is both dense and enormous. Framing the raw extent
+puts the drawing in a corner as a speck, so the fit is a trimmed extent.
+
+Every primitive's bounding-box corners vote on x and y separately. The median
+says where the drawing is, the median absolute deviation says how spread out it
+is, and anything more than four deviations from the median is left out of the
+fit. The strays stay in the scene and stay reachable by panning; they just do not
+decide the view. If the trim leaves nothing usable, or produces a span under a
+thousandth of the raw extent, the code falls back to the raw union rather than
+framing a speck. Measured against ezdxf on the two client drawings, four
+deviations keeps 98% of the kitchen sheet and 80% of the power plan and lands
+within a few thousand units of the reference box on both.
+
+Where it would fail, so it can be recognised rather than debugged from scratch:
+
+1. A sheet that is mostly a dense detail plus a few large legitimate outlines.
+   The outlines sit beyond four deviations, the fit frames the detail, and the
+   border is off screen until you pan. No error, just a wrong-looking frame.
+2. More than half the entities are strays. The median then lands on the strays,
+   because the rule has no way to know which half is the drawing.
+3. A drawing whose real content is a few entities inside a large sheet border.
+   If the border is a handful of lines and the content is dense, the border can
+   be trimmed away.
+
+In all three cases the drawing is still complete and pannable; only the initial
+frame is wrong. Double-tap zooms in, and pinch and pan reach everything.
+
 ## The port
 
 The engine is a port of the iOS project's `CADCore` (C++20): `geometry.js`,
