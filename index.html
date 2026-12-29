@@ -68,26 +68,24 @@
     </div>
   </main>
 
-  <nav class="dock" id="dock">
-    <button class="dock-btn" type="button" data-sheet="measure">
+  <div class="shelf" id="shelf" role="toolbar" aria-label="tools" hidden></div>
+
+  <nav class="catbar" id="catbar" aria-label="categories">
+    <button class="cat-btn" type="button" data-cat="measure" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15.5 15.5 3 21 8.5 8.5 21z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 10.5l2 2M11 7.5l2 2M5 13.5l2 2" stroke="currentColor" stroke-width="1.4"/></svg>
       <span data-i18n="measure">قياس</span>
     </button>
-    <button class="dock-btn" type="button" data-sheet="layers">
+    <button class="cat-btn" type="button" data-cat="layers" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m3 13 9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
       <span data-i18n="layers">الطبقات</span>
     </button>
-    <button class="dock-btn" type="button" data-sheet="count">
+    <button class="cat-btn" type="button" data-cat="count" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M14 17h6M17 14v6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       <span data-i18n="count">العدّ</span>
     </button>
-    <button class="dock-btn" type="button" data-sheet="print">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V4h10v5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><rect x="4" y="9" width="16" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7 16h10v4H7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-      <span data-i18n="print">طباعة</span>
-    </button>
-    <button class="dock-btn" type="button" id="btnFit">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span data-i18n="fit">ملاءمة</span>
+    <button class="cat-btn" type="button" data-cat="export" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M8 11l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span data-i18n="export">تصدير</span>
     </button>
   </nav>
 

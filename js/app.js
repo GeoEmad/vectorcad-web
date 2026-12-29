@@ -60,6 +60,8 @@ const state = {
   countScope: null,
   countWindow: null,
   sheet: null,
+  cat: null,
+  exportFormat: 'pdf',
   print: { paper: 'a4', orientation: 'auto', colorMode: 'mono', scale: 'fit' },
 };
 
@@ -789,21 +791,23 @@ stage.addEventListener('drop', (e) => {
 
 /* ----------------------------------------------------------------- sheets */
 
+const app = $('app');
+const shelf = $('shelf');
+const catbar = $('catbar');
+
 function openSheet(kind) {
   state.sheet = kind;
   sheetTitle.textContent = t(`${kind}Title`);
   sheetBody.innerHTML = '';
   sheetBody.appendChild(BUILDERS[kind]());
   sheet.hidden = false;
-  document.querySelectorAll('.dock-btn[data-sheet]').forEach((b) => {
-    b.setAttribute('aria-expanded', String(b.dataset.sheet === kind));
-  });
+  setShelfShown(false);
 }
 
 function closeSheet() {
   state.sheet = null;
   sheet.hidden = true;
-  document.querySelectorAll('.dock-btn[data-sheet]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  renderShelf();
 }
 
 function refreshSheet() {
@@ -815,25 +819,106 @@ function refreshSheet() {
 }
 
 $('sheetClose').addEventListener('click', closeSheet);
-document.querySelectorAll('.dock-btn[data-sheet]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    if (!state.doc) { toast(t('noDoc'), true); return; }
-    const kind = btn.dataset.sheet;
-    if (kind === 'count') {
-      // Count starts with a tap on the block, the way a site engineer counts, and
-      // the sheet lists the drawing's blocks for anyone who would rather pick
-      // from a list than aim at a symbol.
-      state.mode = 'count-pick';
-      state.pickName = null;
-      state.countMarks = [];
-      updateReadout();
-      openSheet('count');
-      requestRender();
-      return;
+
+/* -------------------------------------------------------------- categories */
+// Two rows at the bottom: fixed categories, and a shelf above them that swaps
+// with the category. The shelf floats over the drawing so the canvas keeps its
+// height, and it scrolls sideways because the Arabic labels are long.
+
+const SHELF_ICONS = {
+  dist: '<path d="M4 12h16M4 12l3.2-3.2M4 12l3.2 3.2M20 12l-3.2-3.2M20 12l-3.2 3.2"/>',
+  path: '<path d="M4 18l5-9 5 5 6-9"/><circle cx="4" cy="18" r="1.5"/><circle cx="20" cy="5" r="1.5"/>',
+  area: '<path d="M4 5h16v14H4z" stroke-dasharray="3 2.6"/><path d="M4 5l16 14"/>',
+  clear: '<path d="M6 6l12 12M18 6L6 18"/>',
+  options: '<path d="M4 8h16M4 16h16"/><circle cx="9.5" cy="8" r="2.2"/><circle cx="14.5" cy="16" r="2.2"/>',
+  list: '<path d="M4 7h16M4 12h16M4 17h10"/>',
+  eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/>',
+  pick: '<path d="M12 3v4M12 17v4"/><rect x="4" y="9" width="16" height="6" rx="3"/>',
+  blocks: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/>',
+  pdf: '<path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 16.5v-4h1.4a1.3 1.3 0 0 1 0 2.6H9.5"/>',
+  image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4.5 17.5l4.8-4 3.6 2.8 2.9-2.2 3.7 3.4"/>',
+};
+
+function shelfButton(item) {
+  const b = el('button', 'shelf-btn');
+  b.type = 'button';
+  if (item.pressed !== undefined) b.setAttribute('aria-pressed', String(!!item.pressed));
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.7');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.innerHTML = SHELF_ICONS[item.icon] || '';
+  b.appendChild(svg);
+  b.appendChild(el('span', null, t(item.label)));
+  b.addEventListener('click', item.action);
+  return b;
+}
+
+function shelfItems(cat) {
+  if (cat === 'measure') {
+    const items = [['dist', 'modeDist'], ['path', 'modePath'], ['area', 'modeArea']].map(([kind, key]) => ({
+      icon: kind,
+      label: key,
+      pressed: state.mode === 'measure' && state.measureKind === kind,
+      action: () => startMeasure(kind),
+    }));
+    if (state.points.length) {
+      items.push({ icon: 'clear', label: 'clear', action: () => { clearMeasurement(); renderShelf(); } });
     }
-    if (state.sheet === kind) closeSheet();
-    else openSheet(kind);
+    items.push({ icon: 'options', label: 'options', action: () => openSheet('measure') });
+    return items;
+  }
+  if (cat === 'layers') {
+    return [
+      { icon: 'list', label: 'allLayers', action: () => openSheet('layers') },
+      { icon: 'eye', label: 'showAll', action: showAllLayers },
+    ];
+  }
+  if (cat === 'count') {
+    return [
+      { icon: 'pick', label: 'countByTap', action: startCountPick },
+      { icon: 'blocks', label: 'allBlocks', action: () => runCount('all') },
+    ];
+  }
+  if (cat === 'export') {
+    return [
+      { icon: 'pdf', label: 'exportPdf', action: () => openExport('pdf') },
+      { icon: 'image', label: 'exportImage', action: () => openExport('png') },
+    ];
+  }
+  return [];
+}
+
+function setShelfShown(shown) {
+  shelf.hidden = !shown;
+  app.classList.toggle('shelf-open', shown);
+}
+
+function renderShelf() {
+  if (!state.cat || state.sheet) { setShelfShown(false); syncCats(); return; }
+  shelf.innerHTML = '';
+  for (const item of shelfItems(state.cat)) shelf.appendChild(shelfButton(item));
+  setShelfShown(true);
+  syncCats();
+}
+
+function syncCats() {
+  catbar.querySelectorAll('.cat-btn').forEach((b) => {
+    b.setAttribute('aria-pressed', String(!state.sheet && b.dataset.cat === state.cat));
   });
+}
+
+catbar.addEventListener('click', (e) => {
+  const btn = e.target.closest('.cat-btn');
+  if (!btn) return;
+  if (!state.doc) { toast(t('noDoc'), true); return; }
+  const cat = btn.dataset.cat;
+  state.cat = state.cat === cat && !state.sheet ? null : cat;
+  if (state.sheet) { state.sheet = null; sheet.hidden = true; }
+  renderShelf();
 });
 
 /* ---------------------------------------------------------------- measure */
@@ -849,6 +934,16 @@ const TYPE_LABEL = {
   point: 'pointsWord',
 };
 
+function startMeasure(kind) {
+  state.measureKind = kind;
+  state.points = [];
+  state.mode = 'measure';
+  closeSheet();
+  updateReadout();
+  requestRender();
+  renderShelf();
+}
+
 function measureBody() {
   const frag = document.createDocumentFragment();
 
@@ -857,14 +952,7 @@ function measureBody() {
     const b = el('button', null, t(key));
     b.type = 'button';
     b.setAttribute('aria-pressed', String(state.measureKind === kind));
-    b.addEventListener('click', () => {
-      state.measureKind = kind;
-      state.points = [];
-      state.mode = 'measure';
-      closeSheet();
-      updateReadout();
-      requestRender();
-    });
+    b.addEventListener('click', () => startMeasure(kind));
     seg.appendChild(b);
   }
   frag.appendChild(seg);
@@ -927,6 +1015,18 @@ function visibleBox() {
   const a = state.cam.toWorld({ x: 0, y: 0 });
   const b = state.cam.toWorld({ x: state.w, y: state.h });
   return new BBox(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y));
+}
+
+function startCountPick() {
+  if (!state.doc) { toast(t('noDoc'), true); return; }
+  closeSheet();
+  state.mode = 'count-pick';
+  state.pickName = null;
+  state.countMarks = [];
+  updateReadout();
+  requestRender();
+  toast(t('countTapBlock'));
+  renderShelf();
 }
 
 function runPickCount() {
@@ -1023,14 +1123,7 @@ function countBody() {
 
   const pick = el('button', 'btn-block', t('countPickAnother'));
   pick.type = 'button';
-  pick.addEventListener('click', () => {
-    closeSheet();
-    state.mode = 'count-pick';
-    state.countMarks = [];
-    updateReadout();
-    requestRender();
-    toast(t('countTapBlock'));
-  });
+  pick.addEventListener('click', startCountPick);
   frag.appendChild(pick);
 
   const csv = el('button', 'btn-block', t('exportCsv'));
@@ -1071,6 +1164,18 @@ function layerTypeSummary(layerName) {
   const parts = [];
   for (const [key, n] of counts) parts.push(`${n} ${t(key)}`);
   return parts.join(' · ');
+}
+
+function showAllLayers() {
+  if (!state.doc) return;
+  for (const layer of state.doc.layers.values()) {
+    layer.isOn = true;
+    layer.isFrozen = false;
+  }
+  rebuildScene();
+  requestRender();
+  refreshSheet();
+  renderShelf();
 }
 
 function layersBody() {
@@ -1119,15 +1224,7 @@ function layersBody() {
 
   const showAll = el('button', 'btn-block', t('showAll'));
   showAll.type = 'button';
-  showAll.addEventListener('click', () => {
-    for (const layer of state.doc.layers.values()) {
-      layer.isOn = true;
-      layer.isFrozen = false;
-    }
-    rebuildScene();
-    requestRender();
-    refreshSheet();
-  });
+  showAll.addEventListener('click', showAllLayers);
   showAll.style.marginTop = '10px';
   frag.appendChild(showAll);
 
@@ -1178,17 +1275,16 @@ function printSummaryText() {
   return `${paper.label} · ${orient} · ${color} · ${scale}`;
 }
 
-function printBody() {
+function openExport(fmt) {
+  if (!state.doc) { toast(t('noDoc'), true); return; }
+  state.exportFormat = fmt;
+  openSheet('export');
+}
+
+function printOptions() {
   const frag = document.createDocumentFragment();
-
-  const btn = el('button', 'btn-block primary', t('printNow'));
-  btn.type = 'button';
-  btn.addEventListener('click', doPrint);
-  frag.appendChild(btn);
-
   const summary = el('p', 'note', printSummaryText());
   frag.appendChild(summary);
-  frag.appendChild(el('p', 'note', t('printNote')));
 
   const details = el('details', 'adv');
   details.appendChild(el('summary', null, t('advanced')));
@@ -1196,7 +1292,7 @@ function printBody() {
 
   const mkSelect = (labelKey, options, current, onChange) => {
     const field = el('div', 'field');
-    const lab = el('label', null, t(labelKey));
+    field.appendChild(el('label', null, t(labelKey)));
     const sel = el('select');
     for (const [value, text] of options) {
       const opt = el('option', null, text);
@@ -1208,7 +1304,6 @@ function printBody() {
       onChange(sel.value);
       summary.textContent = printSummaryText();
     });
-    field.appendChild(lab);
     field.appendChild(sel);
     return field;
   };
@@ -1221,6 +1316,108 @@ function printBody() {
   details.appendChild(body);
   frag.appendChild(details);
   return frag;
+}
+
+function exportBody() {
+  const frag = document.createDocumentFragment();
+
+  const seg = el('div', 'seg');
+  for (const [fmt, key] of [['pdf', 'exportPdf'], ['png', 'exportImage']]) {
+    const b = el('button', null, t(key));
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(state.exportFormat === fmt));
+    b.addEventListener('click', () => { state.exportFormat = fmt; refreshSheet(); });
+    seg.appendChild(b);
+  }
+  frag.appendChild(seg);
+
+  if (state.exportFormat === 'pdf') {
+    frag.appendChild(el('p', 'note', t('printNote')));
+    frag.appendChild(printOptions());
+  } else {
+    frag.appendChild(el('p', 'note', t('imageNote')));
+    const field = el('div', 'field');
+    field.appendChild(el('label', null, t('colorMode')));
+    const sel = el('select');
+    for (const [value, key] of [['mono', 'mono'], ['color', 'color']]) {
+      const opt = el('option', null, t(key));
+      opt.value = value;
+      if (value === state.print.colorMode) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener('change', () => { state.print.colorMode = sel.value; });
+    field.appendChild(sel);
+    frag.appendChild(field);
+  }
+
+  const go = el('button', 'btn-block primary', state.exportFormat === 'pdf' ? t('printNow') : t('saveImage'));
+  go.type = 'button';
+  go.addEventListener('click', () => {
+    if (state.exportFormat === 'pdf') doPrint();
+    else exportPng();
+  });
+  frag.appendChild(go);
+
+  const cancel = el('button', 'btn-block', t('cancel'));
+  cancel.type = 'button';
+  cancel.addEventListener('click', closeSheet);
+  frag.appendChild(cancel);
+
+  return frag;
+}
+
+async function saveBlob(name, blob) {
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      toast(t('exported', { name }));
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  toast(t('exported', { name }));
+}
+
+/** A PNG of the whole drawing on white, long side 2400 px. */
+async function exportPng() {
+  if (!state.doc) { toast(t('noDoc'), true); return; }
+  if (!state.scene) rebuildScene();
+  const box = state.coreBox && state.coreBox.isValid() ? state.coreBox : state.doc.extents(true);
+  if (!box.isValid()) { toast(t('emptyDoc'), true); return; }
+
+  const mono = state.print.colorMode !== 'color';
+  const sym = Math.max(box.width || 1, box.height || 1) / 60;
+  const prims = buildScene(state.doc, { theme: mono ? 'mono' : 'light', blockSymbolWorld: sym });
+
+  const long = 2400;
+  const ratio = box.width > 0 && box.height > 0 ? box.width / box.height : 1.4;
+  const w = Math.max(360, Math.round(ratio >= 1 ? long : long * ratio));
+  const h = Math.max(360, Math.round(ratio >= 1 ? long / ratio : long));
+
+  const target = document.createElement('canvas');
+  target.width = w;
+  target.height = h;
+  const c2d = target.getContext('2d');
+  if (!c2d) { toast(t('errImage'), true); return; }
+  const cam = new Camera();
+  cam.fit(box, w, h, 0.04);
+  renderScene(c2d, prims, cam, { width: w, height: h, dpr: 1, background: '#ffffff', units: state.doc.units });
+
+  const blob = await new Promise((resolve) => target.toBlob(resolve, 'image/png'));
+  if (!blob) { toast(t('errImage'), true); return; }
+  const base = (state.doc.name || 'drawing').replace(/\.(dxf|dwg)$/i, '');
+  await saveBlob(`${base}.png`, blob);
 }
 
 function doPrint() {
@@ -1264,7 +1461,7 @@ const BUILDERS = {
   measure: measureBody,
   layers: layersBody,
   count: countBody,
-  print: printBody,
+  export: exportBody,
 };
 
 /* -------------------------------------------------------------------- misc */
@@ -1290,6 +1487,7 @@ function applyLanguage(next) {
   try { localStorage.setItem('vectorcad.lang', lang); } catch (err) { /* private mode */ }
   updateHud();
   if (state.doc) refreshSheet();
+  renderShelf();
   updateReadout();
 }
 
