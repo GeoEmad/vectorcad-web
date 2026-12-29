@@ -2,7 +2,7 @@
 // once on first use and then served from the cache; everything else is
 // network-first so a new deploy is picked up immediately when online.
 
-const VERSION = 'vectorcad-v15';
+const VERSION = 'vectorcad-v16';
 const CORE = [
   './',
   './index.html',
