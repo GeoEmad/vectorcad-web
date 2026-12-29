@@ -84,3 +84,16 @@ npm test                        # CADCore parity + real DWG fixtures
 
 No build step, no bundler, no runtime downloads: `index.html` plus ES modules.
 `sw.js` caches the shell and the 7.9 MB WASM reader for offline use.
+
+The offline cache name is derived from the files it caches, not written by hand:
+
+```bash
+npm run version:sw    # rewrite the VERSION in sw.js from the cached files
+npm test              # fails when VERSION and the files disagree
+```
+
+Run both before pushing. A phone that keeps the app open for days must never be
+served a mix of old and new files, and bumping the version by memory failed
+twice. `npm test` also checks that every element id `js/app.js` wires up exists
+in `index.html`: a removed button once threw while the module was still wiring
+itself up, which silently took the language switch with it.

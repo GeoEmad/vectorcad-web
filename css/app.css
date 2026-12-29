@@ -72,6 +72,8 @@ button { font: inherit; color: inherit; }
   font-weight: 700;
 }
 .chip:active { background: #223044; }
+.chip svg { width: 18px; height: 18px; display: block; margin: 0 auto; }
+#btnFit { display: grid; place-items: center; padding: 0; }
 
 .btn-open, .btn-primary {
   display: inline-flex;

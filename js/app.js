@@ -1468,14 +1468,22 @@ const BUILDERS = {
 
 overlayClose.addEventListener('click', hideOverlay);
 
-$('btnFit').addEventListener('click', () => { fitView(); });
+// A missing element must never take the rest of the wiring down with it: every
+// handler below is attached through on(), which no-ops on a missing id.
+function on(id, handler) {
+  const node = $(id);
+  if (node) node.addEventListener('click', handler);
+  return node;
+}
 
-$('btnZoomIn').addEventListener('click', () => {
+on('btnFit', () => { fitView(); });
+
+on('btnZoomIn', () => {
   if (!state.doc) return;
   state.cam.zoomAt({ x: state.w / 2, y: state.h / 2 }, 1.45);
   requestRender();
 });
-$('btnZoomOut').addEventListener('click', () => {
+on('btnZoomOut', () => {
   if (!state.doc) return;
   state.cam.zoomAt({ x: state.w / 2, y: state.h / 2 }, 1 / 1.45);
   requestRender();
@@ -1491,7 +1499,7 @@ function applyLanguage(next) {
   updateReadout();
 }
 
-$('btnLang').addEventListener('click', () => {
+on('btnLang', () => {
   applyLanguage(getLang() === 'ar' ? 'en' : 'ar');
 });
 
@@ -1502,7 +1510,9 @@ window.addEventListener('orientationchange', () => setTimeout(() => { resizeCanv
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch(() => { /* offline shell is optional */ });
+    navigator.serviceWorker.register('sw.js')
+      .then((reg) => reg.update())
+      .catch(() => { /* offline shell is optional */ });
   });
 }
 

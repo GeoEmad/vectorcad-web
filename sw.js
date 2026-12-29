@@ -2,7 +2,7 @@
 // once on first use and then served from the cache; everything else is
 // network-first so a new deploy is picked up immediately when online.
 
-const VERSION = 'vectorcad-v16';
+const VERSION = 'vectorcad-a9bb1e01';
 const CORE = [
   './',
   './index.html',
@@ -41,11 +41,17 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Text assets are revalidated with the server instead of trusting the browser's
+// ten-minute HTTP cache, so a deploy lands on the next load. Images and the
+// WebAssembly reader keep the plain cache: they are large and rarely change.
+const REVALIDATE = /\.(?:js|css|html|json|dxf)$/;
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  const fresh = REVALIDATE.test(url.pathname) ? new Request(req, { cache: 'no-cache' }) : req;
 
   if (url.pathname.includes('/vendor/libredwg/')) {
     event.respondWith(
@@ -61,7 +67,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    fetch(req)
+    fetch(fresh)
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
